@@ -429,6 +429,8 @@ def make_materials():
     M["calza"] = material("guaina cavo", (0.02, 0.02, 0.025, 1), rough=0.75)
     M["manica"] = material("manica felpa", (0.05, 0.07, 0.13, 1), rough=0.95)
     M["etichetta"] = material("etichetta", (0.12, 0.12, 0.13, 1), rough=0.6)
+    M["jst"] = material("JST PA66", (0.93, 0.91, 0.86, 1), rough=0.45)
+    M["bocca"] = material("JST interno", (0.02, 0.02, 0.02, 1), rough=0.6)
     for k, c in {"3V3": (0.8, 0.03, 0.03, 1), "GND": (0.015, 0.015, 0.015, 1), "SDA": (0.95, 0.75, 0.05, 1),
                  "SCL": (0.1, 0.6, 0.15, 1), "INT": (0.1, 0.3, 0.9, 1), "BTN": (0.92, 0.92, 0.9, 1)}.items():
         M["filo_" + k] = material("filo " + k, c, rough=0.4)
@@ -473,7 +475,56 @@ def add_case(ctx, key, name, F, lid_mat=None):
     e = empty(name, ctx["coll"], F)
     inst(name + "_base", ctx["lib"][key + "_base"], ctx["coll"], M["guscio"], e)
     inst(name + "_coperchio", ctx["lib"][key + "_lid"], ctx["coll"], lid_mat or M["coperchio"], e)
+    mod = ESP if key == "esp" else MPU
+    ports = ctx.setdefault("ports", {})
+    for p in mod.jst_ports():
+        Wp = F @ mod.port_matrix(p)
+        add_header(ctx, name + "_jst_" + p["nome"], Wp, p["A"], mod)
+        ports[(name, p["nome"])] = (Wp, p)
     return e
+
+
+def add_header(ctx, name, Wp, A, mod=ESP):
+    """Header JST-PH laterale a pannello: frontale a filo della parete esterna."""
+    pe = empty(name, ctx["coll"], Wp)
+    box_obj(name + "_corpo", ctx["coll"], (A, mod.JST_D, mod.JST_H), (0, -mod.JST_D / 2, 0), M["jst"], pe)
+    box_obj(name + "_bocca", ctx["coll"], (A - 1.0, 0.4, mod.JST_H - 1.3), (0, 0.05, 0.15), M["bocca"], pe)
+    return pe
+
+
+def add_plug(ctx, name, Wp, n, A):
+    """Spina PHR-n inserita nell'header: ritorna i punti d'uscita dei fili."""
+    pe = empty(name, ctx["coll"], Wp)
+    box_obj(name + "_corpo", ctx["coll"], (A - 0.1, 6.0, 4.5), (0, 0.4, 0), M["jst"], pe, bevel=0.3)
+    return [Wp @ Vector(((i - (n - 1) / 2) * 2.0, 3.4, 0.0)) for i in range(n)]
+
+
+def jst_cable(ctx, name, Wa, Wb, kinds, mid=(), r=0.5):
+    """Cavo con spina JST-PH a entrambe le estremità (Wa, Wb: matrici delle porte)."""
+    n = len(kinds)
+    A = 2.0 * (n - 1) + 3.8
+    pa = add_plug(ctx, name + "_spina_a", Wa, n, A + 0.1)
+    pb = add_plug(ctx, name + "_spina_b", Wb, n, A + 0.1)
+    for i, k in enumerate(kinds):
+        j = n - 1 - i
+        ya, yb = Wa.col[1].to_3d(), Wb.col[1].to_3d()
+        off = Wa.col[0].to_3d() * ((i - (n - 1) / 2) * 1.1)
+        pts = [(pa[i], True), (pa[i] + ya * 4.0, True)]
+        pts += [(Vector(q) + off, False) for q in mid]
+        pts += [(pb[j] + yb * 4.0, True), (pb[j], True)]
+        wire(ctx, "%s_%s" % (name, k), pts, k, r=r)
+
+
+def jst_pigtail(ctx, name, Wp, kinds, path, r=0.5):
+    """Spina JST-PH con fili che seguono path (lista di (punto, libero)) fino all'altro capo."""
+    n = len(kinds)
+    pa = add_plug(ctx, name + "_spina", Wp, n, 2.0 * (n - 1) + 3.9)
+    ya = Wp.col[1].to_3d()
+    xa = Wp.col[0].to_3d()
+    for i, k in enumerate(kinds):
+        off = xa * ((i - (n - 1) / 2) * 1.1)
+        pts = [(pa[i], True), (pa[i] + ya * 4.0, True)] + [(q + off, f) for q, f in path]
+        wire(ctx, "%s_%s" % (name, k), pts, k, r=r)
 
 
 def box_obj(name, coll, size, center=(0, 0, 0), mat=None, parent=None, bevel=0.0):
@@ -665,11 +716,13 @@ def ears_of(mod):
             "y": mod.EAR_Y, "top": mod.EAR_T}
 
 
-def bool_keep(target, tool, op):
+def bool_keep(target, tool, op, self_check=False):
     m = target.modifiers.new("b", "BOOLEAN")
     m.operation = op
     m.solver = ESP._solver()
     m.object = tool
+    if self_check and hasattr(m, "use_self"):
+        m.use_self = True
     ESP.apply_modifiers(target)
 
 
@@ -697,10 +750,10 @@ def local_prism(name, pts, z0, z1, Fm, coll):
 
 def shell(name, ctx, part, region, thick, mat, cuts=(), gap=0.0):
     off = offset_copy(part, thick + gap, ctx["coll"])
-    bool_keep(region, off, "INTERSECT")
+    bool_keep(region, off, "INTERSECT", self_check=True)
     remove_ob(off)
     inner = offset_copy(part, gap, ctx["coll"]) if gap else part
-    bool_keep(region, inner, "DIFFERENCE")
+    bool_keep(region, inner, "DIFFERENCE", self_check=True)
     if gap:
         remove_ob(inner)
     for cut in cuts:
@@ -892,9 +945,9 @@ def pad_wire(ctx, name, start, finger, pad, mcp_lane=0.0, via=()):
 
 
 # -------------------------------- varianti ----------------------------------
-ESP_FOOT = grid(ESP.W_OUT, ESP.L_OUT) + [(s * ears_of(ESP)["xo"], ESP.EAR_Y + d)
+ESP_FOOT = grid(ESP.W_OUT, ESP.L_OUT, 5, 9, 0.0, ESP.CY) + [(s * ears_of(ESP)["xo"], ESP.EAR_Y + d)
                                           for s in (-1, 1) for d in (-7, 7)]
-MPU_FOOT = grid(MPU.W_OUT, MPU.L_OUT, 5, 5) + [(s * ears_of(MPU)["xo"], MPU.EAR_Y + d)
+MPU_FOOT = grid(MPU.W_OUT, MPU.L_OUT, 5, 6, 0.0, MPU.CY) + [(s * ears_of(MPU)["xo"], MPU.EAR_Y + d)
                                                 for s in (-1, 1) for d in (-7, 7)]
 PAD_PINS = {"indice": 16, "medio": 17, "anulare": 18, "mignolo": 19}     # GPIO10-13
 BUS = (("3V3", 1), ("GND", 22), ("SDA", 12), ("SCL", 15))
@@ -913,18 +966,82 @@ def pads_and_wires(ctx, F_esp=None, starts=None, fingers=("indice", "medio", "an
 
 
 def front_via(F, lane, ahead=1.5):
-    return [(F @ Vector((-ESP.W_OUT / 2 - 3.5 - lane * 1.25, ESP.L_OUT / 2 + ahead + lane * 1.2, -2.0)), False)]
+    return [(F @ Vector((-ESP.W_OUT / 2 - 3.5 - lane * 1.25, ESP.Y_OUT1 + ahead + lane * 1.2, -2.0)), False)]
 
 
-def wires_to_mpu(ctx, F, G, kinds=(("3V3", 1), ("GND", 22), ("SDA", 12), ("SCL", 15), ("INT", 7)), via=None):
-    for i, (k, pin) in enumerate(kinds):
-        x = -5.0 + i * 2.5
-        st = esp_pin_exit(F, pin, 6 + i)
-        v = via(i) if via else []
-        end = [(G @ Vector((x, -MPU.L_OUT / 2 - 5.0, -2.0)), False),
-               (G @ Vector((x, -MPU.L_OUT / 2 - 1.0, MPU.Z_PCB + MPU.PCB_T + 1.2)), True),
-               (G @ Vector((x * 0.9, -MPU.BOARD_L / 2 + 1.3, MPU.Z_PCB + MPU.PCB_T + 0.6)), True)]
-        wire(ctx, "filo_mpu_" + k, st + v + end, k)
+MPU_KINDS = ("3V3", "GND", "SDA", "SCL", "INT")
+OLED_KINDS = ("3V3", "GND", "SDA", "SCL")
+BATT_KINDS = ("3V3", "GND")     # rosso = + batteria, nero = -
+
+
+def mpu_link(ctx, esp="esp32", mpu="mpu6050", mid=()):
+    """Cavo JST-PH 5 poli tra la porta MPU6050 del case ESP32 e la porta del case del sensore."""
+    Wa, _ = ctx["ports"][(esp, "MPU6050")]
+    Wb, _ = ctx["ports"][(mpu, "ESP32")]
+    jst_cable(ctx, "cavo_mpu", Wa, Wb, MPU_KINDS, mid)
+
+
+def oled_link(ctx, oled, esp="esp32"):
+    """Cavetto dall'OLED sulla cornice alla porta OLED sul fianco del case."""
+    Wp, _ = ctx["ports"][(esp, "OLED")]
+    pins = oled_pins(oled)
+    out = Wp.col[1].to_3d()
+    path_for = []
+    for i in range(4):
+        path_for.append([(pins[i] + out * 3.0 + Vector((0, 0, 1.5)), True), (pins[i] + Vector((0, 0, 1.2)), True),
+                         (pins[i], True)])
+    n = 4
+    pa = add_plug(ctx, "cavo_oled_spina", Wp, n, 2.0 * (n - 1) + 3.9)
+    for i, k in enumerate(OLED_KINDS):
+        pts = [(pa[i], True), (pa[i] + out * 4.5, True)] + path_for[i]
+        wire(ctx, "cavo_oled_" + k, pts, k, r=0.45)
+
+
+def battery_pod(ctx, name, F, exit_x=8.0):
+    """Pod batteria (LiPo 502535 + modulo di carica) con cavo JST-PH 2 poli. Origine al centro del fondo."""
+    c = ctx["coll"]
+    e = empty(name, c, F)
+    body = ESP.prism(name + "_guscio", ESP.rrect(38.0, 27.0, 6.0), 0.0, 7.5, c)
+    body.parent = e
+    set_mat(body, M["guscio"])
+    top = ESP.prism(name + "_coperchio", ESP.rrect(36.0, 25.0, 5.0), 7.5, 9.0, c)
+    top.parent = e
+    set_mat(top, M["coperchio"])
+    box_obj(name + "_usb", c, (9.4, 1.0, 3.4), (0, -13.6, 3.8), M["bocca"], e)
+    box_obj(name + "_led", c, (1.6, 1.6, 0.4), (12.0, -8.0, 9.1), M["pixel"], e)
+    return e, F @ Vector((exit_x, 13.5, 4.0)), F.col[1].to_3d()
+
+
+def batt_link(ctx, pod_exit, pod_dir, path, esp="esp32"):
+    Wp, _ = ctx["ports"][(esp, "BATT")]
+    pb = add_plug(ctx, "cavo_batt_spina", Wp, 2, 5.9)
+    yb = Wp.col[1].to_3d()
+    for i, k in enumerate(BATT_KINDS):
+        off = Wp.col[0].to_3d() * ((i - 0.5) * 1.1)
+        pts = [(pod_exit + off, True), (pod_exit + pod_dir * 4.0 + off, True)]
+        pts += [(q + off, f) for q, f in path]
+        pts += [(pb[i] + yb * 5.0, True), (pb[i], True)]
+        wire(ctx, "cavo_batt_" + k, pts, k, r=0.5)
+
+
+def side_points(ctx, y, angles, off=2.5, cz=-4.0):
+    """Punti sulla pelle attorno all'avambraccio/polso alla sezione y (angoli in gradi, 0 = X+, 90 = dorso)."""
+    pts = []
+    c = Vector((0.0, y, cz))
+    for a in angles:
+        d = Vector((math.cos(math.radians(a)), 0.0, math.sin(math.radians(a))))
+        h = ctx["bvh_palmo"].ray_cast(c, d, 120)
+        if h[0] is not None:
+            pts.append((h[0] + d * off, True))
+    return pts
+
+
+def wrist_pod(ctx, y=-28.0):
+    """Fascia elastica al polso con il pod batteria sul dorso."""
+    band = closed_band(ctx, "fascia_batteria", Vector((0, y, -4)), Vector((1, 0, 0)), Vector((0, 0, 1)),
+                       Vector((0, 1, 0)), ctx["bvh_palmo"], 18.0, 1.6, M["velcro"])
+    P, _ = seat_frame(bvh_of([band]), (0, y, 0), (0, 1, 0), grid(38, 27, 5, 5), gap=0.2)
+    return battery_pod(ctx, "pod_batteria", P)
 
 
 def wires_to_oled(ctx, F, oled):
@@ -968,45 +1085,67 @@ def add_hand(ctx, sleeve_y=-150.0):
     sleeve(ctx, sleeve_y)
 
 
+def esp_port_y(name):
+    return next(p for p in ESP.jst_ports() if p["nome"] == name)["c"][1]
+
+
+def right_side_path(F, z=-2.0):
+    """Percorso lungo il fianco destro del case fino davanti alla porta BATT."""
+    return [(F @ Vector((ESP.W_OUT / 2 + 5.0, ESP.Y_IN0 + 8.0, z)), False),
+            (F @ Vector((ESP.W_OUT / 2 + 5.0, ESP.Y_OUT1 - 4.0, z)), False),
+            (F @ Vector((ESP.W_OUT / 2 + 2.0, ESP.Y_OUT1 + 9.0, ESP.Z_JST + 1.0)), True)]
+
+
 def variant_A(ctx):
-    """Dorso + anello: ESP32 sul dorso con velcro, MPU6050 su un anello all'indice, OLED sul coperchio."""
+    """Dorso + anello: ESP32 sul dorso con velcro, MPU6050 su un anello all'indice, pod batteria al polso."""
     add_hand(ctx)
     bvh = ctx["bvh"]
-    F, _ = seat_frame(bvh, (0, 50, 0), (0, 1, 0), ESP_FOOT, gap=1.2)
+    F, _ = seat_frame(bvh, (0, 40, 0), (0, 1, 0), ESP_FOOT, gap=1.2)
     add_case(ctx, "esp", "esp32", F)
     strap_through_slots(ctx, "velcro_palmo", F, ears_of(ESP), F @ Vector((0, 0, -16)), ctx["bvh_palmo"],
                         ESP.STRAP_W)
-    rg, Fr = ring(ctx, "anello_indice", "indice", 0, 0.55, width=12.0, thick=2.0, mat=M["coperchio"])
+    rg, Fr = ring(ctx, "anello_indice", "indice", 0, 0.62, width=12.0, thick=2.0, mat=M["coperchio"])
     rb = bvh_of([rg])
-    segs = ctx["skel"]["indice"]
-    a, b, r = segs[0]
-    G, _ = seat_frame(rb, a.lerp(b, 0.55), b - a, grid(10, 10, 3, 3), gap=0.0, up=r @ Vector((0, 0, 1)),
+    a, b, r = ctx["skel"]["indice"][0]
+    G, _ = seat_frame(rb, a.lerp(b, 0.62), b - a, grid(10, 10, 3, 3), gap=0.0, up=r @ Vector((0, 0, 1)),
                       ray_h=30)
+    G = G @ Matrix.Translation((0, -MPU.CY, 0))
     add_case(ctx, "mpu", "mpu6050", G)
-    oled = add_badge(ctx, F, -ESP.L_OUT / 2 + 13.0)
-    wires_to_mpu(ctx, F, G, via=lambda i: front_via(F, 6 + i, 1.0))
-    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i))
-    return {"target": (0, 60, 0), "dist": 380}
+    oled = add_badge(ctx, F, esp_port_y("OLED"))
+    oled_link(ctx, oled)
+    mpu_link(ctx)
+    pod, ex, d = wrist_pod(ctx, -24.0)
+    batt_link(ctx, ex, d, right_side_path(F))
+    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 2.0))
+    return {"target": (0, 55, 0), "dist": 420,
+            "dettaglio": (F @ Vector((-4.0, ESP.Y_OUT1 + 4.0, ESP.Z_JST)), (-0.55, 0.8, 0.55), 125)}
 
 
 def variant_B(ctx):
-    """Polso tipo orologio: ESP32 e OLED sul polso, MPU6050 sul dorso vicino alla nocca dell'indice."""
-    add_hand(ctx, -165.0)
+    """Polso tipo orologio: ESP32 e OLED sul polso, batteria nel cinturino, MPU6050 sul dorso."""
+    add_hand(ctx, -170.0)
     bvh = ctx["bvh"]
-    F, _ = seat_frame(bvh, (0, -52, 0), (0, 1, 0), ESP_FOOT, gap=1.2)
+    F, _ = seat_frame(bvh, (0, -56, 0), (0, 1, 0), ESP_FOOT, gap=1.2)
     add_case(ctx, "esp", "esp32", F)
-    strap_through_slots(ctx, "velcro_polso", F, ears_of(ESP), F @ Vector((0, 0, -18)), ctx["bvh_palmo"],
-                        ESP.STRAP_W)
-    oled = add_badge(ctx, F, 6.0)
+    strap = strap_through_slots(ctx, "velcro_polso", F, ears_of(ESP), F @ Vector((0, 0, -18)),
+                                ctx["bvh_palmo"], ESP.STRAP_W)
+    oled = add_badge(ctx, F, esp_port_y("OLED"))
+    oled_link(ctx, oled)
+    P, _ = seat_frame(bvh_of([strap, ctx["hand_ob"]]), F.translation, (0, 1, 0), grid(38, 27, 5, 5), gap=0.2,
+                      up=(0, 0, -1), ray_h=90)
+    pod, ex, d = battery_pod(ctx, "pod_batteria", P, exit_x=-8.0)
+    y_side = F.translation.y + 12.0
+    batt_link(ctx, ex, d, side_points(ctx, y_side, (-55, -15, 25, 60), 2.0)
+              + [(F @ Vector((ESP.W_OUT / 2 + 2.0, ESP.Y_OUT1 + 9.0, ESP.Z_JST + 1.0)), True)])
     G, _ = seat_frame(bvh, (-17, 80, 0), (0, 1, 0), MPU_FOOT, gap=1.0)
     add_case(ctx, "mpu", "mpu6050", G)
     strap_through_slots(ctx, "velcro_dorso", G, ears_of(MPU), G @ Vector((0, 0, -14)), ctx["bvh_palmo"],
                         MPU.STRAP_W)
-    wires_to_mpu(ctx, F, G, via=lambda i: front_via(F, 6 + i, 8.0))
-    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 8.0) + [
+    mpu_link(ctx, mid=[Vector((-2.0, 10.0, 0.0)), Vector((-8.0, 30.0, 0.0)), Vector((-15.0, 48.0, 0.0))])
+    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 10.0) + [
         (G @ Vector((-MPU.W_OUT / 2 - 14 - i * 1.2, 0, -2)), False)],
         thumb_via=[(Vector((-20.0, 8.0, 0.0)), False), (Vector((-30.0, 32.0, 0.0)), False)])
-    return {"target": (0, 30, 0), "dist": 440}
+    return {"target": (0, 25, 0), "dist": 470}
 
 
 def saddle(ctx, name, F0, outlines, slots, part, mat, min_t=2.5, extra_h=0.0, wings=()):
@@ -1043,52 +1182,54 @@ def saddle(ctx, name, F0, outlines, slots, part, mat, min_t=2.5, extra_h=0.0, wi
 
 
 def variant_C(ctx):
-    """Sella conformata: base morbida sagomata sul dorso, ESP32 sopra, MPU6050 sulla linguetta verso l'indice."""
+    """Sella conformata: base morbida sul dorso, ESP32 sopra, MPU6050 sulla linguetta verso l'indice."""
     add_hand(ctx)
     bvh = ctx["bvh"]
     F0, _ = seat_frame(bvh, (0, 52, 0), (0, 1, 0), grid(40, 80), gap=0.0)
     F0 = F0 @ Matrix.Translation((0, 0, -20))
-    body = ESP.rrect(42, 84, 9)
+    body = ESP.rrect(42, 92, 9, 0, -10)
     wing = ESP.rrect(76, 28, 8, 0, -6)
-    tab = ESP.rrect(28, 34, 8, -21, 44)
+    tab = ESP.rrect(30, 36, 8, -24, 48)
     sad, z_top = saddle(ctx, "sella", F0, [body, tab], [], ctx["pieces"]["palmo"], M["sella"])
     sad2, z_wing = saddle(ctx, "sella_ali", F0, [wing], [(-33.0, -6.0, 3.4, 21.0), (33.0, -6.0, 3.4, 21.0)],
                           ctx["pieces"]["palmo"], M["sella"], min_t=-3.0)
     bool_keep(sad, sad2, "UNION")
     remove_ob(sad2)
-    F = F0 @ Matrix.Translation((0, -6.0, z_top))
+    F = F0 @ Matrix.Translation((0, -16.0, z_top))
     add_case(ctx, "esp", "esp32", F)
-    G = F0 @ Matrix.Translation((-21.0, 46.0, z_top)) @ Matrix.Rotation(math.radians(6), 4, "Z")
+    G = F0 @ Matrix.Translation((-24.0, 52.0, z_top)) @ Matrix.Translation((0, -MPU.CY, 0))
     add_case(ctx, "mpu", "mpu6050", G)
     ear = {"xs": 33.0, "xo": 38.0, "y": -6.0, "top": z_wing}
     strap_through_slots(ctx, "fascia_palmo", F0, ear, F0 @ Vector((0, -6, 4)), ctx["bvh_palmo"], 20.0, thick=1.8)
-    oled = add_badge(ctx, F, -ESP.L_OUT / 2 + 13.0)
-    wires_to_mpu(ctx, F, G)
-    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 4.0))
-    return {"target": (0, 60, 0), "dist": 380}
+    oled = add_badge(ctx, F, esp_port_y("OLED"))
+    oled_link(ctx, oled)
+    mpu_link(ctx)
+    pod, ex, d = wrist_pod(ctx, -24.0)
+    batt_link(ctx, ex, d, right_side_path(F, z=2.0))
+    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 6.0))
+    return {"target": (0, 55, 0), "dist": 420}
 
 
 def variant_D(ctx):
     """Mezzo guanto / esoscheletro: placca dorsale, anelli e ditali stampati collegati da lamelle flessibili."""
     add_hand(ctx)
     c = ctx["coll"]
-    region = local_prism("placca", ESP.rrect(60, 80, 14, 0, 52), 3.0, 60.0, Matrix(), c)
+    region = local_prism("placca", ESP.rrect(60, 90, 14, 0, 46), 3.0, 60.0, Matrix(), c)
     plate = shell("placca", ctx, ctx["pieces"]["palmo"], region, 2.6, M["eso"], gap=0.3)
     rings, thimbles = {}, {}
     for f in ("indice", "medio", "anulare", "mignolo", "pollice"):
-        i = 0 if f != "pollice" else 0
-        rings[f] = ring(ctx, "anello_" + f, f, i, 0.5, width=7.0, thick=2.0)
+        rings[f] = ring(ctx, "anello_" + f, f, 0, 0.5, width=7.0, thick=2.0)
         thimbles[f] = thimble(ctx, "ditale_" + f, f)
     shells = [plate] + [r[0] for r in rings.values()] + list(thimbles.values())
     sb = bvh_of(shells)
     ctx["hug"] = bvh_of(shells + [ctx["hand_ob"]])
-    F, _ = seat_frame(sb, (0, 52, 0), (0, 1, 0), grid(ESP.W_OUT, ESP.L_OUT), gap=0.4)
+    F, _ = seat_frame(sb, (0, 40, 0), (0, 1, 0), grid(ESP.W_OUT, ESP.L_OUT, 5, 9, 0.0, ESP.CY), gap=0.4)
     add_case(ctx, "esp", "esp32", F, M["coperchio"])
     a, b, r = ctx["skel"]["indice"][0]
     G, _ = seat_frame(bvh_of([rings["indice"][0]]), a.lerp(b, 0.5), b - a, grid(8, 6, 3, 3), gap=0.0,
                       up=r @ Vector((0, 0, 1)), ray_h=30)
+    G = G @ Matrix.Translation((0, -MPU.CY, 0))
     add_case(ctx, "mpu", "mpu6050", G)
-    # lamelle flessibili dalla placca agli anelli
     for f, (rg, Fr) in rings.items():
         segs = ctx["skel"][f]
         a, b, r = segs[0]
@@ -1099,22 +1240,23 @@ def variant_D(ctx):
             p0 = Vector((-26, 40, 0))
             pm = a + dors * (rv + 4)
         else:
-            p0 = Vector((a.x * 0.85, 84, 0))
+            p0 = Vector((a.x * 0.85, 86, 0))
             pm = a + dors * (rv + 4.5)
-        pts = []
-        for q in (p0, p0.lerp(pm, 0.5), pm, pm.lerp(p_ring, 0.5), p_ring):
-            pts.append(hug(q, ctx["hug"], 1.0))
+        pts = [hug(q, ctx["hug"], 1.0) for q in (p0, p0.lerp(pm, 0.5), pm, pm.lerp(p_ring, 0.5), p_ring)]
         poly_curve("lamella_" + f, pts, 1.3, M["eso"], c)
-    closed_band(ctx, "fascia_elastica", Vector((0, 34, -4)), Vector((1, 0, 0)), Vector((0, 0, 1)),
-                Vector((0, 1, 0)), bvh_of([ctx["pieces"]["palmo"], plate]), 22.0, 1.6, M["velcro"])
-    oled = add_badge(ctx, F, -ESP.L_OUT / 2 + 13.0)
-    wires_to_mpu(ctx, F, G, via=lambda i: front_via(F, 6 + i, 1.0))
-    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i))
-    return {"target": (0, 70, 0), "dist": 400}
+    strap_through_slots(ctx, "velcro_palmo", F, ears_of(ESP), F @ Vector((0, 0, -16)),
+                        bvh_of([ctx["pieces"]["palmo"], plate]), ESP.STRAP_W)
+    oled = add_badge(ctx, F, esp_port_y("OLED"))
+    oled_link(ctx, oled)
+    mpu_link(ctx)
+    pod, ex, d = wrist_pod(ctx, -24.0)
+    batt_link(ctx, ex, d, right_side_path(F, z=2.0))
+    pads_and_wires(ctx, F, via=lambda f, i: front_via(F, i, 2.0))
+    return {"target": (0, 65, 0), "dist": 430}
 
 
 def variant_E(ctx):
-    """Avambraccio + batteria: modulo grande sull'avambraccio (ESP32 + LiPo), cavo verso un hub MPU sul dorso."""
+    """Avambraccio + batteria: modulo (ESP32 + LiPo) sull'avambraccio, cavo staccabile verso l'hub MPU sul dorso."""
     add_hand(ctx, -178.0)
     c = ctx["coll"]
     bvh = ctx["bvh"]
@@ -1125,8 +1267,8 @@ def variant_E(ctx):
     z_wing = {}
     for k, y in enumerate((-30.0, 30.0)):
         wg, z_wing[k] = saddle(ctx, "modulo_ala%d" % k, F0, [ESP.rrect(70, 26, 7, 0, y)],
-                       [(-30.5, y, 3.4, 21.0), (30.5, y, 3.4, 21.0)], ctx["pieces"]["palmo"], M["guscio"],
-                       min_t=-4.0)
+                               [(-30.5, y, 3.4, 21.0), (30.5, y, 3.4, 21.0)], ctx["pieces"]["palmo"], M["guscio"],
+                               min_t=-4.0)
         bool_keep(shell_ob, wg, "UNION")
         remove_ob(wg)
     cav = local_prism("cavita", ESP.rrect(39, 101, 9), z_top - 12.5, z_top + 5, F0, c)
@@ -1141,31 +1283,46 @@ def variant_E(ctx):
     box_obj("modulo_wroom", c, (18.0, 19.5, 3.0), (0, 30, -2.3), M["metallo"], e)
     box_obj("usb_c", c, (9.0, 7.3, 3.2), (-6, -23, -2.2), M["metallo"], e)
     box_obj("usb_c_2", c, (9.0, 7.3, 3.2), (6, -23, -2.2), M["metallo"], e)
+    # JST-PH 2 poli interno tra LiPo e scheda (visibile dal coperchio fumé)
+    Hb = T @ frame((9.0, -22.0, -3.8 + ESP.JST_H / 2), (0, -1, 0), (0, 0, 1))
+    add_header(ctx, "jst_batteria", Hb, 5.9)
+    pb = add_plug(ctx, "jst_batteria_spina", Hb, 2, 5.9)
+    for i, k in enumerate(BATT_KINDS):
+        wire(ctx, "batteria_" + k, [(pb[i], True), (pb[i] + Hb.col[1].to_3d() * 5, True),
+                                   (T @ Vector((8.0 + i * 1.2, -40.0, -6.3)), True),
+                                   (T @ Vector((8.0 + i * 1.2, -44.5, -8.0)), True)], k, r=0.5)
     oled = add_oled(ctx, "oled", T @ Matrix.Translation((0, 36.0, 2.0)))
     for k, y in enumerate((-30.0, 30.0)):
         ear = {"xs": 30.5, "xo": 35.0, "y": y, "top": z_wing[k]}
         strap_through_slots(ctx, "fascia_%d" % k, F0, ear, F0 @ Vector((0, y, 2)), ctx["bvh_palmo"], 20.0,
                             thick=1.8)
-    G, _ = seat_frame(bvh, (-5, 62, 0), (0, 1, 0), MPU_FOOT, gap=1.0)
+    G, _ = seat_frame(bvh, (-5, 66, 0), (0, 1, 0), MPU_FOOT, gap=1.0)
     add_case(ctx, "mpu", "mpu6050", G)
     strap_through_slots(ctx, "velcro_dorso", G, ears_of(MPU), G @ Vector((0, 0, -14)), ctx["bvh_palmo"],
                         MPU.STRAP_W)
-    # cavo guainato dal modulo all'hub sul dorso
+    # cavo guainato dal modulo al nodo sul dorso; dal nodo: spina JST verso l'MPU e fili dei pad
+    B, _ = seat_frame(bvh, (-5, 22, 0), (0, 1, 0), grid(10, 16, 3, 3), gap=0.3)
+    nodo = empty("nodo_cavi", c, B)
+    box_obj("nodo_cavi_corpo", c, (10.0, 16.0, 5.0), (0, 0, 2.5), M["calza"], nodo, bevel=1.5)
     start = T @ Vector((0, 53.5, -5.0))
     pts = [(start, True), (start + T.col[1].to_3d() * 6 - T.col[2].to_3d() * 3, False),
-           ((G @ Vector((0, -MPU.L_OUT / 2 - 12, 0))), False),
-           (G @ Vector((0, -MPU.L_OUT / 2 - 2.0, MPU.Z_PCB + MPU.PCB_T + 1.0)), True)]
-    wire(ctx, "cavo_guainato", pts, "GND", r=2.0).data.materials[0] = M["calza"]
+           (B @ Vector((0, -16.0, 0)), False), (B @ Vector((0, -8.0, 2.5)), True)]
+    wire(ctx, "cavo_guainato", pts, "GND", r=2.2).data.materials[0] = M["calza"]
+    Wm, _ = ctx["ports"][("mpu6050", "ESP32")]
+    jst_pigtail(ctx, "cavo_mpu", Wm, MPU_KINDS,
+                [(B @ Vector((0, 14.0, 0)), False), (B @ Vector((0, 8.5, 2.5)), True)])
     starts = {}
     for i, f in enumerate(("indice", "medio", "anulare", "mignolo", "pollice")):
-        x = -MPU.W_OUT / 2 + 3 + i * 1.3
-        starts[f] = [(G @ Vector((x, -MPU.BOARD_L / 2 + 1.3, MPU.Z_PCB + MPU.PCB_T + 0.6)), True),
-                     (G @ Vector((-MPU.W_OUT / 2 - 1.0, -MPU.L_OUT / 2 + 3 + i * 1.2, MPU.Z_TOP - 1.0)), True),
-                     (G @ Vector((-MPU.W_OUT / 2 - 4.0 - i * 1.2, -MPU.L_OUT / 2 + 4 + i * 1.2, -2.0)), False)]
+        x = -4.0 + i * 2.0
+        starts[f] = [(B @ Vector((x, 8.0, 2.0)), True), (B @ Vector((x * 1.6 - 6.0, 13.0, 0.5)), True),
+                     (B @ Vector((-MPU.W_OUT / 2 - 5.0 - i * 1.3, 20.0, -2.0)), False)]
+    starts["pollice"] = [(B @ Vector((-5.0, 2.0, 2.0)), True), (B @ Vector((-9.0, 2.0, 0.5)), True),
+                         (B @ Vector((-16.0, 6.0, -2.0)), False)]
     pads_and_wires(ctx, starts=starts,
-                   via=lambda f, i: [(G @ Vector((-MPU.W_OUT / 2 - 4.0 - i * 1.2, MPU.L_OUT / 2 + 6 + i * 1.2,
+                   via=lambda f, i: [(G @ Vector((-MPU.W_OUT / 2 - 5.0 - i * 1.3, MPU.Y_OUT1 + 5 + i * 1.2,
                                                   -2.0)), False)])
-    return {"target": (0, -10, 0), "dist": 520}
+    return {"target": (0, -10, 0), "dist": 520,
+            "dettaglio": (G @ Vector((0.0, MPU.Y_OUT0 - 8.0, 2.0)), (-0.6, -0.65, 0.6), 120)}
 
 
 VARIANTS = [
@@ -1288,6 +1445,13 @@ def main():
                 for k2, i2 in infos.items():
                     i2["coll"].hide_render = k2 != key
                 render_still(scene, cam, os.path.join(OUT_DIR, "bozza_%s_%s.png" % (key, vn)))
+        if "dettaglio" in info:
+            tgt, d, dist = info["dettaglio"]
+            cam = add_camera(cams, "cam_%s_dettaglio_jst" % key, tgt + Vector((info["x"], 0, 0)), d, dist, lens=50)
+            if still:
+                for k2, i2 in infos.items():
+                    i2["coll"].hide_render = k2 != key
+                render_still(scene, cam, os.path.join(OUT_DIR, "bozza_%s_dettaglio_jst.png" % key))
     # confronto
     if infos:
         xs = [i["x"] for i in infos.values()]

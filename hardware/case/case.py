@@ -15,7 +15,7 @@ import os
 
 import bmesh
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 # ============================== PARAMETRI ===================================
 # --- Scheda ---
@@ -49,6 +49,21 @@ CABLE_MARGIN = 1.5        # apertura oltre il primo e l'ultimo pin del gruppo
 CABLE_Z0 = None           # fondo dell'apertura; None = piano superiore del PCB
 END_CABLE_W = 0.0         # feritoia sotto la scheda sul lato antenna (0 = nessuna)
 END_CABLE_X = 0.0
+
+# --- Connettori JST-PH a pannello (header laterale S<n>B-PH-K-S, contatti SPH-002T per 24-30 AWG) ---
+# Ogni porta: (nome, pin, parete, posizione lungo la parete; None = centro del vano)
+JST_PORTS = [
+    ("MPU6050", 5, "Y+", -0.8),    # 3V3, GND, SDA, SCL, INT
+    ("BATT", 2, "Y+", 9.0),        # LiPo 1S (serve un modulo di carica/protezione)
+    ("OLED", 4, "X-", None),       # 3V3, GND, SDA, SCL
+]
+BAY_L = 11.0              # vano connettori oltre la scheda, lato antenna (0 = nessun vano)
+JST_PITCH = 2.0
+JST_W_EXTRA = 3.9         # larghezza header = passo x (pin - 1) + 3.9 (datasheet JST PH)
+JST_H = 4.8               # altezza del corpo dell'header
+JST_D = 7.6               # profondità del corpo dell'header
+JST_PIN_CUT = 1.5         # pin dell'header accorciati a questa lunghezza
+JST_CLR = 0.15            # gioco per lato nella sede
 
 # --- Appoggi sotto la scheda (devono evitare pin e componenti sul retro) ---
 PADS = [(-8.0, 26.0), (8.0, 26.0), (-8.0, -22.0), (8.0, -22.0)]
@@ -92,7 +107,12 @@ EXPORT = False
 EXPORT_DIR = None     # None = ./export accanto a questo file
 # ============================================================================
 
-W_IN, L_IN = BOARD_W + 2 * CLR, BOARD_L + 2 * CLR
+W_IN = BOARD_W + 2 * CLR
+Y_IN0 = -(BOARD_L / 2 + CLR)                 # parete interna lato USB
+Y_IN1 = BOARD_L / 2 + CLR + BAY_L            # parete interna lato antenna / connettori
+Y_OUT0, Y_OUT1 = Y_IN0 - WALL, Y_IN1 + WALL
+CY = (Y_IN0 + Y_IN1) / 2                     # centro del case (la scheda resta centrata in Y = 0)
+L_IN = Y_IN1 - Y_IN0
 W_OUT, L_OUT = W_IN + 2 * WALL, L_IN + 2 * WALL
 Z_PCB = FLOOR + PIN_BELOW + PIN_GAP          # fondo del PCB
 Z_TOP = Z_PCB + BOARD_H + TOP_GAP            # cima della base = sotto del coperchio
@@ -100,7 +120,51 @@ Z_LID = Z_TOP + LID_T                        # altezza totale
 Z_USB = Z_PCB + PCB_T + USB_H / 2            # centro delle prese USB
 Z_CABLE = Z_PCB + PCB_T if CABLE_Z0 is None else CABLE_Z0
 SKIRT_X = W_IN / 2 - LID_CLR                 # faccia esterna dei bordi del coperchio
-SKIRT_Y = ((-(L_IN / 2 - LID_CLR) + 1.0) if SKIRT_Y0 is None else SKIRT_Y0, L_IN / 2 - LID_CLR - 1.0)
+SKIRT_Y = ((Y_IN0 + LID_CLR + 1.0) if SKIRT_Y0 is None else SKIRT_Y0, Y_IN1 - LID_CLR - 1.0)
+Z_JST = FLOOR + JST_PIN_CUT + 0.3            # fondo del corpo degli header
+
+
+def jst_width(n):
+    return JST_PITCH * (n - 1) + JST_W_EXTRA
+
+
+_OUT = {"Y+": (0.0, 1.0), "Y-": (0.0, -1.0), "X-": (-1.0, 0.0), "X+": (1.0, 0.0)}
+
+
+def jst_ports():
+    """Porte JST: parete, centro della faccia esterna (x, y), larghezza dell'header."""
+    bay_c = (BOARD_L / 2 + CLR + Y_IN1) / 2
+    out = []
+    for name, n, wall, pos in JST_PORTS:
+        if wall in ("Y+", "Y-"):
+            c = (pos or 0.0, Y_OUT1 if wall == "Y+" else Y_OUT0)
+        else:
+            c = ((-1 if wall == "X-" else 1) * W_OUT / 2, bay_c if pos is None else pos)
+        out.append({"nome": name, "n": n, "parete": wall, "A": jst_width(n), "c": c})
+    return out
+
+
+def port_matrix(p):
+    """Sistema di riferimento della porta: origine al centro della faccia esterna, Y verso l'esterno."""
+    o = _OUT[p["parete"]]
+    y = Vector((o[0], o[1], 0.0))
+    z = Vector((0.0, 0.0, 1.0))
+    m = Matrix((y.cross(z), y, z)).transposed().to_4x4()
+    m.translation = (p["c"][0], p["c"][1], Z_JST + JST_H / 2)
+    return m
+
+
+def port_xy(p, u, d):
+    """Punto della porta: u lungo la parete, d verso l'interno dalla faccia esterna."""
+    o = _OUT[p["parete"]]
+    return p["c"][0] + o[1] * u - o[0] * d, p["c"][1] - o[0] * u - o[1] * d
+
+
+def port_ranges(side):
+    """Intervalli in Y occupati dalle porte sui lati lunghi (side -1 = X-, 1 = X+)."""
+    wall = "X-" if side < 0 else "X+"
+    return [(p["c"][1] - p["A"] / 2 - JST_CLR - 0.3, p["c"][1] + p["A"] / 2 + JST_CLR + 0.3)
+            for p in jst_ports() if p["parete"] == wall]
 
 
 def pin_y(n):
@@ -115,7 +179,7 @@ def cable_ranges(side):
 def skirt_segments(side, gap=0.5):
     """Tratti del bordo del coperchio su un lato lungo, interrotti dalle uscite dei cavi."""
     segs = [SKIRT_Y]
-    for c0, c1 in cable_ranges(side):
+    for c0, c1 in cable_ranges(side) + port_ranges(side):
         out = []
         for a, b in segs:
             if c1 + gap <= a or c0 - gap >= b:
@@ -214,6 +278,11 @@ def boolean(target, tools, op):
         bpy.data.meshes.remove(me)
 
 
+def port_box(name, p, u0, u1, d0, d1, z0, z1, coll):
+    xs, ys = zip(*[port_xy(p, u, d) for u in (u0, u1) for d in (d0, d1)])
+    return box(name, min(xs), max(xs), min(ys), max(ys), z0, z1, coll)
+
+
 def triangle_xz(face_x, outward, depth, zc, y0, y1, name, coll, overlap=0.3):
     """Prisma triangolare a 45° (dentino o scanalatura) che sporge da una faccia verticale x=face_x."""
     s = outward
@@ -224,7 +293,7 @@ def triangle_xz(face_x, outward, depth, zc, y0, y1, name, coll, overlap=0.3):
 
 # --------------------------------- parti ------------------------------------
 def build_base(coll):
-    base = prism(NAME + "_base", rrect(W_OUT, L_OUT, CORNER_R), 0.0, Z_TOP, coll)
+    base = prism(NAME + "_base", rrect(W_OUT, L_OUT, CORNER_R, 0.0, CY), 0.0, Z_TOP, coll)
     adds, cuts = [], []
 
     # linguette con asola per il velcro
@@ -240,16 +309,32 @@ def build_base(coll):
     boolean(base, adds, "UNION")
 
     # cavità
-    cuts.append(prism("cavity", rrect(W_IN, L_IN, max(CORNER_R - WALL, 0.5)), FLOOR, Z_TOP + 1.0, coll))
+    cuts.append(prism("cavity", rrect(W_IN, L_IN, max(CORNER_R - WALL, 0.5), 0.0, CY), FLOOR, Z_TOP + 1.0,
+                      coll))
     boolean(base, cuts, "DIFFERENCE")
 
-    # appoggi sotto la scheda
-    pads = [box("pad", x - PAD_SIZE / 2, x + PAD_SIZE / 2, y - PAD_SIZE / 2, y + PAD_SIZE / 2,
+    # appoggi sotto la scheda, battute della scheda verso il vano e supporti degli header
+    adds = [box("pad", x - PAD_SIZE / 2, x + PAD_SIZE / 2, y - PAD_SIZE / 2, y + PAD_SIZE / 2,
                 FLOOR - 0.5, Z_PCB, coll) for x, y in PADS]
-    boolean(base, pads, "UNION")
+    if BAY_L > 0:
+        for x in (-6.0, 6.0):
+            adds.append(box("battuta_scheda", x - 0.6, x + 0.6, BOARD_L / 2 + CLR, BOARD_L / 2 + CLR + 1.2,
+                            FLOOR - 0.5, Z_PCB + PCB_T + 1.2, coll))
+    for p in jst_ports():
+        a = p["A"] / 2
+        adds.append(port_box("appoggio_jst", p, -a, a, WALL - 0.5, WALL + 2.5, FLOOR - 0.5, Z_JST - JST_CLR,
+                             coll))
+        for u in (-a + 0.5, a - 0.5):
+            adds.append(port_box("battuta_jst", p, u - 0.5, u + 0.5, JST_D + JST_CLR, JST_D + JST_CLR + 1.0,
+                                 FLOOR - 0.5, Z_JST + JST_H - 0.8, coll))
+    boolean(base, adds, "UNION")
 
     cuts = []
-    y_wall0, y_wall1 = -L_OUT / 2 - 1.0, -L_IN / 2 + 0.5
+    for p in jst_ports():
+        a = p["A"] / 2 + JST_CLR
+        cuts.append(port_box("sede_jst", p, -a, a, -1.0, WALL + 0.5, Z_JST - JST_CLR, Z_JST + JST_H + JST_CLR,
+                             coll))
+    y_wall0, y_wall1 = Y_OUT0 - 1.0, Y_IN0 + 0.5
     for x in USB_X:
         hw = USB_W / 2 + CLR
         cuts.append(box("usb", x - hw, x + hw, y_wall0, y_wall1, Z_USB - USB_H / 2 - CLR, Z_TOP + 1.0, coll))
@@ -258,7 +343,7 @@ def build_base(coll):
                             Z_USB - PLUG_H / 2, Z_TOP + 1.0, coll))
     if END_CABLE_W > 0:
         cuts.append(box("cable_end", END_CABLE_X - END_CABLE_W / 2, END_CABLE_X + END_CABLE_W / 2,
-                        L_IN / 2 - 0.5, L_OUT / 2 + 1.0, FLOOR, Z_PCB, coll))
+                        Y_IN1 - 0.5, Y_OUT1 + 1.0, FLOOR, Z_PCB, coll))
     zc = Z_TOP - SKIRT_H / 2
     for s in (-1, 1):
         # uscite laterali dei cavi: aperte in alto, le chiude il coperchio
@@ -272,8 +357,8 @@ def build_base(coll):
 
 
 def build_lid(coll):
-    lid = prism(NAME + "_coperchio", rrect(W_OUT, L_OUT, CORNER_R), Z_TOP, Z_LID, coll)
-    xs, ys = SKIRT_X, L_IN / 2 - LID_CLR
+    lid = prism(NAME + "_coperchio", rrect(W_OUT, L_OUT, CORNER_R, 0.0, CY), Z_TOP, Z_LID, coll)
+    xs, ys = SKIRT_X, Y_IN1 - LID_CLR
     z0, z1 = Z_TOP - SKIRT_H, Z_TOP + 0.5
     adds = []
     for s in (-1, 1):
@@ -282,7 +367,26 @@ def build_lid(coll):
             adds.append(box("skirt", min(a, b), max(a, b), y0, y1, z0, z1, coll))
         for y0, y1 in snap_spans(s):
             adds.append(triangle_xz(s * xs, s, SNAP_D, Z_TOP - SKIRT_H / 2, y0, y1, "snap", coll))
-    adds.append(box("skirt", -xs + 1.0, xs - 1.0, ys - SKIRT_T, ys, z0, z1, coll))
+    # bordo di testa, interrotto dove ci sono gli header
+    segs = [(-xs + 1.0, xs - 1.0)]
+    for p in jst_ports():
+        if p["parete"] == "Y+":
+            c0, c1 = p["c"][0] - p["A"] / 2 - JST_CLR - 0.6, p["c"][0] + p["A"] / 2 + JST_CLR + 0.6
+        elif p["parete"] in ("X-", "X+") and p["c"][1] + p["A"] / 2 + JST_CLR > ys - SKIRT_T - 0.5:
+            # porta laterale vicina alla testa: via il bordo davanti a header e battute
+            reach = JST_D + JST_CLR + 1.0 + 0.6 - WALL
+            c0, c1 = ((-W_IN / 2 - 1.0, -W_IN / 2 + reach) if p["parete"] == "X-"
+                      else (W_IN / 2 - reach, W_IN / 2 + 1.0))
+        else:
+            continue
+        segs = [q for a, b in segs for q in ((a, min(b, c0)), (max(a, c1), b)) if q[1] - q[0] > 1.0]
+    for a, b in segs:
+        adds.append(box("skirt", a, b, ys - SKIRT_T, ys, z0, z1, coll))
+    # nervature che tengono fermi gli header dall'alto
+    for p in jst_ports():
+        a = p["A"] / 2 - 0.6
+        adds.append(port_box("ferma_jst", p, -a, a, WALL + 0.8, JST_D - 0.8, Z_JST + JST_H + JST_CLR,
+                             Z_TOP + 0.5, coll))
     boolean(lid, adds, "UNION")
 
     cuts = [prism("btn", circle(BUTTON_D, x, y), Z_TOP - 1.0, Z_LID + 1.0, coll)
@@ -292,7 +396,7 @@ def build_lid(coll):
         if z_plug > Z_LID - 0.6:
             print("ATTENZIONE: la spina USB lascia meno di 0.6 mm di coperchio")
         for x in USB_X:
-            cuts.append(box("plug", x - PLUG_W / 2, x + PLUG_W / 2, -L_OUT / 2 - 1.0, -BOARD_L / 2,
+            cuts.append(box("plug", x - PLUG_W / 2, x + PLUG_W / 2, Y_OUT0 - 1.0, -BOARD_L / 2,
                             Z_TOP - 1.0, z_plug, coll))
     boolean(lid, cuts, "DIFFERENCE")
     return lid
@@ -312,6 +416,15 @@ def build_board(coll):
         x = s * (BOARD_W / 2 - 1.27)
         obs.append(box("rif_pin", x - 0.4, x + 0.4, pin_y(PIN_COUNT) - 1.0, pin_y(1) + 1.0,
                        Z_PCB - PIN_BELOW, Z_PCB, coll))
+    return obs
+
+
+def build_jst(coll):
+    """Header JST (solo per controllo visivo)."""
+    obs = []
+    for p in jst_ports():
+        a = p["A"] / 2
+        obs.append(port_box("rif_jst_" + p["nome"], p, -a, a, 0.0, JST_D, Z_JST, Z_JST + JST_H, coll))
     return obs
 
 
@@ -486,6 +599,9 @@ def main():
         for ob in build_used_pins(rif):
             ob.data.materials.append(material("rif_pin_usato", (0.9, 0.1, 0.1, 1.0)))
             ob.location.x = OFFSET_X
+        for ob in build_jst(rif):
+            ob.data.materials.append(material("rif_jst", (0.92, 0.9, 0.85, 1.0)))
+            ob.location.x = OFFSET_X
 
     results = [check(base), check(lid, flip=True)]
     print("Esterno (senza linguette): %.1f x %.1f x %.1f mm" % (W_OUT, L_OUT, Z_LID))
@@ -493,6 +609,9 @@ def main():
         lato = "sinistra" if s < 0 else "destra"
         print("Uscite cavi %s (Y): %s" % (lato, [(round(a, 2), round(b, 2)) for a, b in cable_ranges(s)]))
         print("Dentini %s (Y): %s" % (lato, [(round(a, 2), round(b, 2)) for a, b in snap_spans(s)]))
+    for p in jst_ports():
+        print("JST %s: %d pin su %s, centro %s, larghezza %.1f mm" % (p["nome"], p["n"], p["parete"],
+                                                                     tuple(round(v, 2) for v in p["c"]), p["A"]))
     for r in results:
         print(r)
     if EXPORT:

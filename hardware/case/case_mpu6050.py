@@ -15,7 +15,7 @@ import os
 
 import bmesh
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 # ============================== PARAMETRI ===================================
 # --- Modulo ---
@@ -25,10 +25,20 @@ BOARD_H = 3.0         # dal fondo del PCB al componente più alto
 PCB_T = 1.6
 PIN_BELOW = 1.0       # saldature che sporgono sotto il modulo
 
-# --- Uscita cavi (lato del connettore, Y-), aperta in alto e chiusa dal coperchio ---
-# Copre tutta la fila: VCC, GND, SCL, SDA, AD0 e INT (INT è l'ultimo pin del GY-521).
+# --- Connettore JST-PH a pannello verso l'ESP32 (VCC, GND, SDA, SCL, INT; AD0 a GND sul modulo) ---
+# Ogni porta: (nome, pin, parete, posizione lungo la parete; None = centro del vano)
+JST_PORTS = [("ESP32", 5, "Y-", 0.0)]
+BAY_L = 9.5               # vano tra la fila di pin del modulo e l'header (0 = nessun vano)
+JST_PITCH = 2.0
+JST_W_EXTRA = 3.9
+JST_H = 4.8
+JST_D = 7.6
+JST_PIN_CUT = 1.5
+JST_CLR = 0.15
+
+# --- Uscita cavi diretta (alternativa al JST): aperta in alto, sul lato dei pin (Y-) ---
 CABLE_X = 0.0
-CABLE_W = 19.5
+CABLE_W = 0.0             # 19.5 = tutta la fila di pin; 0 = nessuna uscita
 
 # --- Appoggi sotto il modulo (lontani dalla fila di pin a Y-) ---
 PADS = [(-8.5, -2.0), (8.5, -2.0), (-8.5, 5.0), (8.5, 5.0)]
@@ -51,7 +61,7 @@ CORNER_R = 3.0
 CLR = 0.3             # gioco modulo-case per lato
 LID_CLR = 0.2
 PIN_GAP = 0.3
-TOP_GAP = 2.0         # spazio sopra i componenti per i fili saldati
+TOP_GAP = 2.6         # spazio sopra i componenti per i fili saldati e per l'header JST
 PRESS_GAP = 0.1       # i bordi del coperchio arrivano a 0.1 mm dal PCB e lo tengono fermo
 
 # --- Incastro del coperchio ---
@@ -71,14 +81,65 @@ EXPORT = False
 EXPORT_DIR = None
 # ============================================================================
 
-W_IN, L_IN = BOARD_W + 2 * CLR, BOARD_L + 2 * CLR
+W_IN = BOARD_W + 2 * CLR
+Y_IN0 = -(BOARD_L / 2 + CLR) - BAY_L         # parete interna lato connettore
+Y_IN1 = BOARD_L / 2 + CLR
+Y_OUT0, Y_OUT1 = Y_IN0 - WALL, Y_IN1 + WALL
+CY = (Y_IN0 + Y_IN1) / 2
+L_IN = Y_IN1 - Y_IN0
 W_OUT, L_OUT = W_IN + 2 * WALL, L_IN + 2 * WALL
 Z_PCB = FLOOR + PIN_BELOW + PIN_GAP
 Z_TOP = Z_PCB + BOARD_H + TOP_GAP
 Z_LID = Z_TOP + LID_T
 SKIRT_H = Z_TOP - (Z_PCB + PCB_T + PRESS_GAP)
-SKIRT_Y1 = L_IN / 2 - LID_CLR - 1.0
+SKIRT_Y1 = Y_IN1 - LID_CLR - 1.0
 SNAP_Y = (SKIRT_Y0 + SKIRT_Y1) / 2
+Z_JST = FLOOR + JST_PIN_CUT + 0.3
+
+
+def jst_width(n):
+    return JST_PITCH * (n - 1) + JST_W_EXTRA
+
+
+_OUT = {"Y+": (0.0, 1.0), "Y-": (0.0, -1.0), "X-": (-1.0, 0.0), "X+": (1.0, 0.0)}
+
+
+def jst_ports():
+    """Porte JST: parete, centro della faccia esterna (x, y), larghezza dell'header."""
+    bay_c = (Y_IN0 - (BOARD_L / 2 + CLR)) / 2
+    out = []
+    for name, n, wall, pos in JST_PORTS:
+        if wall in ("Y+", "Y-"):
+            c = (pos or 0.0, Y_OUT1 if wall == "Y+" else Y_OUT0)
+        else:
+            c = ((-1 if wall == "X-" else 1) * W_OUT / 2, bay_c if pos is None else pos)
+        out.append({"nome": name, "n": n, "parete": wall, "A": jst_width(n), "c": c})
+    return out
+
+
+def port_matrix(p):
+    """Sistema di riferimento della porta: origine al centro della faccia esterna, Y verso l'esterno."""
+    o = _OUT[p["parete"]]
+    y = Vector((o[0], o[1], 0.0))
+    z = Vector((0.0, 0.0, 1.0))
+    m = Matrix((y.cross(z), y, z)).transposed().to_4x4()
+    m.translation = (p["c"][0], p["c"][1], Z_JST + JST_H / 2)
+    return m
+
+
+def port_xy(p, u, d):
+    """Punto della porta: u lungo la parete, d verso l'interno dalla faccia esterna."""
+    o = _OUT[p["parete"]]
+    return p["c"][0] + o[1] * u - o[0] * d, p["c"][1] - o[0] * u - o[1] * d
+
+
+def port_ranges(side):
+    """Intervalli in Y occupati dalle porte sui lati lunghi (side -1 = X-, 1 = X+)."""
+    wall = "X-" if side < 0 else "X+"
+    return [(p["c"][1] - p["A"] / 2 - JST_CLR - 0.3, p["c"][1] + p["A"] / 2 + JST_CLR + 0.3)
+            for p in jst_ports() if p["parete"] == wall]
+
+
 
 
 # ------------------------------- geometria ----------------------------------
@@ -156,6 +217,11 @@ def boolean(target, tools, op):
         bpy.data.meshes.remove(me)
 
 
+def port_box(name, p, u0, u1, d0, d1, z0, z1, coll):
+    xs, ys = zip(*[port_xy(p, u, d) for u in (u0, u1) for d in (d0, d1)])
+    return box(name, min(xs), max(xs), min(ys), max(ys), z0, z1, coll)
+
+
 def triangle_xz(face_x, outward, depth, zc, y0, y1, name, coll, overlap=0.3):
     """Prisma triangolare a 45° (dentino o scanalatura) che sporge da una faccia verticale x=face_x."""
     s = outward
@@ -166,7 +232,7 @@ def triangle_xz(face_x, outward, depth, zc, y0, y1, name, coll, overlap=0.3):
 
 # --------------------------------- parti ------------------------------------
 def build_base(coll):
-    base = prism(NAME + "_base", rrect(W_OUT, L_OUT, CORNER_R), 0.0, Z_TOP, coll)
+    base = prism(NAME + "_base", rrect(W_OUT, L_OUT, CORNER_R, 0.0, CY), 0.0, Z_TOP, coll)
     adds, cuts = [], []
 
     sw, sl = STRAP_T + 2 * SLOT_CLR, STRAP_W + 2 * SLOT_CLR
@@ -180,15 +246,34 @@ def build_base(coll):
                         -1.0, EAR_T + 1.0, coll, r=min(sw / 2 - 0.01, 1.0)))
     boolean(base, adds, "UNION")
 
-    cuts.append(prism("cavity", rrect(W_IN, L_IN, max(CORNER_R - WALL, 0.5)), FLOOR, Z_TOP + 1.0, coll))
+    cuts.append(prism("cavity", rrect(W_IN, L_IN, max(CORNER_R - WALL, 0.5), 0.0, CY), FLOOR, Z_TOP + 1.0,
+                      coll))
     boolean(base, cuts, "DIFFERENCE")
 
-    pads = [box("pad", x - PAD_SIZE / 2, x + PAD_SIZE / 2, y - PAD_SIZE / 2, y + PAD_SIZE / 2,
+    adds = [box("pad", x - PAD_SIZE / 2, x + PAD_SIZE / 2, y - PAD_SIZE / 2, y + PAD_SIZE / 2,
                 FLOOR - 0.5, Z_PCB, coll) for x, y in PADS]
-    boolean(base, pads, "UNION")
+    if BAY_L > 0:
+        y0 = -(BOARD_L / 2 + CLR)
+        for x in (-9.7, 9.7):
+            adds.append(box("battuta_modulo", x - 0.4, x + 0.4, y0 - 1.2, y0, FLOOR - 0.5, Z_PCB + PCB_T + 0.8,
+                            coll))
+    for p in jst_ports():
+        a = p["A"] / 2
+        adds.append(port_box("appoggio_jst", p, -a, a, WALL - 0.5, WALL + 2.5, FLOOR - 0.5, Z_JST - JST_CLR,
+                             coll))
+        for u in (-a + 0.5, a - 0.5):
+            adds.append(port_box("battuta_jst", p, u - 0.5, u + 0.5, JST_D + JST_CLR, JST_D + JST_CLR + 1.0,
+                                 FLOOR - 0.5, Z_JST + JST_H - 0.8, coll))
+    boolean(base, adds, "UNION")
 
-    cuts = [box("cable", CABLE_X - CABLE_W / 2, CABLE_X + CABLE_W / 2, -L_OUT / 2 - 1.0, -L_IN / 2 + 0.5,
-                Z_PCB + PCB_T, Z_TOP + 1.0, coll)]
+    cuts = []
+    for p in jst_ports():
+        a = p["A"] / 2 + JST_CLR
+        cuts.append(port_box("sede_jst", p, -a, a, -1.0, WALL + 0.5, Z_JST - JST_CLR, Z_JST + JST_H + JST_CLR,
+                             coll))
+    if CABLE_W > 0:
+        cuts.append(box("cable", CABLE_X - CABLE_W / 2, CABLE_X + CABLE_W / 2, Y_OUT0 - 1.0, Y_IN0 + 0.5,
+                        Z_PCB + PCB_T, Z_TOP + 1.0, coll))
     zc = Z_TOP - SKIRT_H / 2
     for s in (-1, 1):
         cuts.append(triangle_xz(s * W_IN / 2, s, GROOVE_D, zc, SNAP_Y - SNAP_LEN / 2 - 1.0,
@@ -198,8 +283,8 @@ def build_base(coll):
 
 
 def build_lid(coll):
-    lid = prism(NAME + "_coperchio", rrect(W_OUT, L_OUT, CORNER_R), Z_TOP, Z_LID, coll)
-    xs, ys = W_IN / 2 - LID_CLR, L_IN / 2 - LID_CLR
+    lid = prism(NAME + "_coperchio", rrect(W_OUT, L_OUT, CORNER_R, 0.0, CY), Z_TOP, Z_LID, coll)
+    xs, ys = W_IN / 2 - LID_CLR, Y_IN1 - LID_CLR
     z0, z1 = Z_TOP - SKIRT_H, Z_TOP + 0.5
     adds = []
     for s in (-1, 1):
@@ -208,6 +293,10 @@ def build_lid(coll):
         adds.append(triangle_xz(s * xs, s, SNAP_D, Z_TOP - SKIRT_H / 2, SNAP_Y - SNAP_LEN / 2,
                                 SNAP_Y + SNAP_LEN / 2, "snap", coll))
     adds.append(box("skirt", -xs + 1.0, xs - 1.0, ys - SKIRT_T, ys, z0, z1, coll))
+    for p in jst_ports():
+        a = p["A"] / 2 - 0.6
+        adds.append(port_box("ferma_jst", p, -a, a, WALL + 0.8, JST_D - 0.8, Z_JST + JST_H + JST_CLR,
+                             Z_TOP + 0.5, coll))
     boolean(lid, adds, "UNION")
     return lid
 
@@ -219,6 +308,9 @@ def build_board(coll):
            box("rif_mpu_chip", -2.0, 2.0, -2.0, 2.0, zt, Z_PCB + BOARD_H, coll),
            box("rif_mpu_pin", -BOARD_W / 2 + 0.5, BOARD_W / 2 - 0.5, -BOARD_L / 2 + 0.6, -BOARD_L / 2 + 1.9,
                Z_PCB - PIN_BELOW, zt + 0.8, coll)]
+    for p in jst_ports():
+        a = p["A"] / 2
+        obs.append(port_box("rif_jst_" + p["nome"], p, -a, a, 0.0, JST_D, Z_JST, Z_JST + JST_H, coll))
     return obs
 
 
