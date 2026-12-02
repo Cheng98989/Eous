@@ -6,9 +6,9 @@
 ## Italiano
 
 Eous è un prototipo di mouse Bluetooth Low Energy (BLE HID) basato su ESP32-S3.
-Il giroscopio di un MPU6050 controlla il cursore, mentre due pulsanti o contatti
-collegati a massa permettono di eseguire il clic sinistro e destro. Il computer
-usa il proprio supporto per mouse Bluetooth, senza un'applicazione dedicata.
+Il giroscopio di un MPU6050 controlla il cursore, mentre quattro contatti sulle dita,
+chiusi toccando il pollice, danno clic, rotella e pausa. Il computer usa il proprio
+supporto per mouse Bluetooth, senza un'applicazione dedicata.
 
 ### Indice
 
@@ -20,7 +20,7 @@ usa il proprio supporto per mouse Bluetooth, senza un'applicazione dedicata.
 - [Regolazioni](#it-regolazioni)
 - [Calibrazione e regolazione dal PC](#it-calibrazione)
 - [Gesti](#it-gesti)
-- [Struttura del progetto e programmi sperimentali](#it-struttura)
+- [Struttura del progetto](#it-struttura)
 - [Risoluzione dei problemi](#it-problemi)
 - [Licenza](#it-licenza)
 
@@ -30,12 +30,17 @@ usa il proprio supporto per mouse Bluetooth, senza un'applicazione dedicata.
 - Il dispositivo si presenta al computer con il nome **Eous Mouse**.
 - La rotazione attorno all'asse Z del sensore controlla il movimento orizzontale;
   la rotazione attorno all'asse X controlla quello verticale.
-- Il contatto tra GPIO15 e GND attiva il pulsante sinistro; quello tra GPIO16
-  e GND attiva il destro. Mantenendo chiuso il contatto si tiene premuto il pulsante,
-  anche per trascinare.
-- Il contatto tra GPIO17 e GND è la frizione: finché è chiuso il cursore resta
-  fermo, come quando si solleva un mouse per riposizionare la mano. Il
-  comportamento si può invertire o disattivare.
+- Ogni dito chiude il proprio contatto toccando il pollice, collegato a GND:
+
+  | Dito | GPIO | Funzione |
+  | --- | --- | --- |
+  | Indice | 15 | Clic sinistro; tenuto chiuso, trascina |
+  | Medio | 16 | Clic destro |
+  | Anulare | 17 | Rotella: un tocco è il clic centrale; tenuto chiuso, il cursore si ferma e muovere la mano fa scorrere in verticale e in orizzontale |
+  | Mignolo | 18 | Pausa: un tocco la attiva o la disattiva; tenuto chiuso, la pausa dura finché resta chiuso |
+
+- In pausa il guanto non muove il cursore, non fa clic né scorrimento e non
+  riconosce gesti di movimento: si possono muovere le mani liberamente.
 - Il firmware applica un antirimbalzo di 20 ms ai contatti, legge il sensore
   ogni 5 ms e invia lo stato del mouse ogni 10 ms quando il computer ha abilitato
   le notifiche HID.
@@ -48,11 +53,11 @@ usa il proprio supporto per mouse Bluetooth, senza un'applicazione dedicata.
   continuano a funzionare.
 - Sensibilità, zona morta, accelerazione del cursore e orientamento del sensore
   si regolano dal computer attraverso la porta seriale, senza ricompilare.
-- In parallelo al movimento del cursore, il firmware riconosce gesti dei pad e
-  della mano e li comunica al computer via seriale. Per ora non eseguono comandi.
+- In parallelo, il firmware riconosce gesti delle dita e della mano e li comunica al
+  computer con il [protocollo](docs/protocollo.md) descritto in `docs/`. Per ora
+  non eseguono comandi.
 
-La versione attuale non implementa la rotella o il clic centrale. Il livello batteria
-Bluetooth è impostato al 100% come segnaposto: non è una misura reale.
+Il livello batteria Bluetooth è impostato al 100% come segnaposto: non è una misura reale.
 
 <a id="it-componenti"></a>
 ### Componenti e strumenti
@@ -61,8 +66,8 @@ Bluetooth è impostato al 100% come segnaposto: non è una misura reale.
   con flash da 16 MB e configurazione PSRAM `qio_opi`. Verifica che la tua scheda
   corrisponda a queste impostazioni.
 - Modulo MPU6050 compatibile con alimentazione e segnali I²C a 3,3 V.
-- Due pulsanti normalmente aperti, oppure due coppie di terminali che chiudano
-  un contatto elettrico verso GND.
+- Quattro contatti per le dita e uno per il pollice (per esempio nastro di rame),
+  oppure quattro pulsanti normalmente aperti verso GND.
 - Cavetti di collegamento ed eventualmente una breadboard.
 - Cavo USB dati per alimentare la scheda e caricare il firmware.
 - Computer con supporto per mouse BLE HID e PlatformIO installato
@@ -92,20 +97,19 @@ fisica dei piedini sul connettore della scheda.
 Il bus I²C è configurato a 400 kHz. Verifica le specifiche di alimentazione del
 tuo modulo prima di collegare VCC; SDA e SCL devono usare livelli logici a 3,3 V.
 
-#### Terminali dei pulsanti / contatti
+#### Contatti delle dita
 
-| Terminale o pulsante | Primo capo | Secondo capo | Azione quando il contatto è chiuso |
+| Contatto | Primo capo | Secondo capo | Funzione |
 | --- | --- | --- | --- |
-| Sinistro | GPIO15 | GND | Pulsante sinistro premuto |
-| Destro | GPIO16 | GND | Pulsante destro premuto |
-| Frizione (facoltativa) | GPIO17 | GND | Cursore fermo finché il contatto è chiuso |
-| Pad dei gesti (facoltativo) | GPIO18 | GND | Nessuna azione mouse: solo gesti |
+| Indice | GPIO15 | GND (pollice) | Clic sinistro |
+| Medio | GPIO16 | GND (pollice) | Clic destro |
+| Anulare | GPIO17 | GND (pollice) | Rotella: clic centrale e scorrimento |
+| Mignolo | GPIO18 | GND (pollice) | Pausa |
 
-I quattro GPIO sono i pad delle dita e GND va al pollice: ogni dito chiude il
-proprio contatto toccando il pollice. Usano `INPUT_PULLUP`: a riposo il contatto è
-aperto e il livello è HIGH; chiudendolo verso GND diventa LOW. La pull-up è interna,
-quindi non serve una resistenza esterna. Senza nulla collegato a GPIO17 la frizione
-non interviene. Tutti e quattro i pad producono anche i gesti descritti più avanti.
+I GPIO usano `INPUT_PULLUP`: a riposo il contatto è aperto e il livello è HIGH;
+chiudendolo verso GND diventa LOW. La pull-up è interna, quindi non serve una
+resistenza esterna. Tutti e quattro i contatti producono anche i gesti descritti
+più avanti.
 
 ```text
 ESP32-S3                         MPU6050
@@ -115,10 +119,10 @@ GPIO8 -------------------------- SDA
 GPIO9 -------------------------- SCL
 GND ---------------------------- AD0
 
-GPIO15 ---- [contatto sinistro] -- GND
-GPIO16 ---- [contatto destro] ---- GND
-GPIO17 ---- [frizione] ----------- GND
-GPIO18 ---- [pad dei gesti] ------ GND
+GPIO15 ---- [indice] ---+
+GPIO16 ---- [medio] ----+
+GPIO17 ---- [anulare] --+---- [pollice] ---- GND
+GPIO18 ---- [mignolo] --+
 
 Computer -- USB ---------------- ESP32-S3 (alimentazione / caricamento / log)
 Computer <------ Bluetooth -----> ESP32-S3 (mouse BLE HID)
@@ -151,8 +155,9 @@ Se PlatformIO non seleziona la porta corretta, elenca le porte con
 `pio device list`, aggiungi `--upload-port PORTA` al comando di caricamento
 e `--port PORTA` al comando del monitor, sostituendo `PORTA` con quella della scheda.
 
-La configurazione `build_src_filter = +<main.cpp>` compila soltanto il firmware
-principale; i programmi sperimentali restano esclusi.
+L'ambiente `esp32s3` è quello predefinito. L'ambiente `mpu_check` carica invece
+un programma di diagnostica del sensore (scansione del bus I²C e valori grezzi):
+`pio run -d firmware -e mpu_check -t upload`. Dopo l'uso ricarica il firmware normale.
 
 <a id="it-avvio"></a>
 ### Avvio e associazione Bluetooth
@@ -165,6 +170,10 @@ principale; i programmi sperimentali restano esclusi.
 3. Apri le impostazioni Bluetooth del computer e associa **Eous Mouse**.
 4. Ruota il sensore per muovere il cursore e chiudi i contatti per provare i clic.
 
+Se il guanto era già associato con una versione precedente del firmware, rimuovilo
+dalle impostazioni Bluetooth e associalo di nuovo: il computer memorizza la
+descrizione del mouse, che con la rotella è cambiata.
+
 Dopo una disconnessione l'ESP32-S3 riprende l'annuncio Bluetooth. Per ricalibrare
 il giroscopio basta appoggiare il sensore e lasciarlo fermo per due secondi.
 
@@ -175,8 +184,7 @@ Le costanti si trovano all'inizio di [main.cpp](firmware/src/main.cpp).
 
 | Costante | Valore attuale | Effetto |
 | --- | --- | --- |
-| `LEFT_PIN` / `RIGHT_PIN` | `15` / `16` | GPIO dei contatti sinistro e destro |
-| `CLUTCH_PIN` | `17` | GPIO del contatto della frizione |
+| `INDEX_PIN` / `MIDDLE_PIN` / `RING_PIN` / `PINKY_PIN` | `15` / `16` / `17` / `18` | GPIO dei contatti di indice, medio, anulare e mignolo |
 | `SDA_PIN` / `SCL_PIN` | `8` / `9` | GPIO del bus I²C |
 | `MPU_ADDR` | `0x68` | Indirizzo del sensore con AD0 a GND |
 | `DEBOUNCE_MS` | `20` | Tempo di antirimbalzo dei contatti |
@@ -209,7 +217,7 @@ python tools/eous_tune.py
 | `assi` | Impara da due movimenti quale rotazione significa destra e quale su |
 | `drift` | Registra un movimento con ritorno al punto di partenza e indica da dove nasce l'eventuale deriva |
 | `live` / `registra FILE` | Mostra i dati del sensore in tempo reale / li salva in CSV |
-| `gesti` | Mostra i gesti riconosciuti dal firmware e i pad chiusi |
+| `gesti` | Mostra dita chiuse, modalità e gesti mandati dal guanto |
 
 | Parametro | Valore iniziale | Effetto |
 | --- | --- | --- |
@@ -219,8 +227,8 @@ python tools/eous_tune.py
 | `acc_max` | `1` | Moltiplicatore massimo dell'accelerazione; `1` la disattiva |
 | `filt_hz` | `3` | Filtro: frequenza di taglio a mano ferma, in Hz; più bassa smorza di più, `0` lo spegne |
 | `filt_beta` | `0.1` | Filtro: di quanti Hz sale il taglio per ogni grado/s di velocità della mano |
-| `click_ms` | `120` | Millisecondi di cursore fermo dopo ogni pressione o rilascio di un pulsante; `0` lo disattiva |
-| `clutch` | `2` | Frizione: `0` non usata, `1` contatto chiuso per muovere, `2` contatto chiuso per bloccare |
+| `click_ms` | `120` | Millisecondi di cursore fermo dopo ogni pressione o rilascio di un clic; `0` lo disattiva |
+| `scroll` | `0.3` | Scatti di rotella per grado di movimento con l'anulare chiuso; un valore negativo inverte il verso |
 | `autobias` | `1` | `1` corregge l'offset del giroscopio da solo a sensore fermo |
 | `x_gx` … `y_gz` | X = −gz, Y = −gx | Contributo di ogni asse del giroscopio al movimento del cursore |
 
@@ -234,24 +242,25 @@ python tools/eous_gui.py
 La pagina è servita solo su `127.0.0.1` e non richiede connessione a Internet.
 Console e interfaccia grafica non possono usare la porta seriale insieme.
 
-Il protocollo è testuale, una riga per comando: `get`, `set nome valore`,
-`stream 0|1`, `save`, `reset`. Si può quindi provare anche dal monitor seriale.
+Comandi e messaggi sono righe di testo descritte in [docs/protocollo.md](docs/protocollo.md):
+si possono provare anche dal monitor seriale.
 
 <a id="it-gesti"></a>
 ### Gesti
 
 Il firmware riconosce i gesti sull'ESP32, in parallelo al movimento del cursore:
-un gesto della mano sposta anche il cursore. Ogni gesto viene inviato sulla seriale
-come riga `G,tipo,dettaglio,durata ms,ampiezza gradi,picco gradi/s`, visibile anche
-nel monitor seriale. L'interfaccia grafica li mostra nel riquadro «Gesti
-riconosciuti dal firmware»; dalla console si usa il comando `gesti`.
+un gesto della mano sposta anche il cursore. In pausa e durante lo scorrimento i
+gesti di movimento non vengono riconosciuti. Ogni gesto viene inviato come riga `G`
+del [protocollo](docs/protocollo.md), visibile anche nel monitor seriale, insieme
+alle dita chiuse in quel momento. L'interfaccia grafica li mostra nel riquadro
+«Gesti riconosciuti dal firmware»; dalla console si usa il comando `gesti`.
 
 | Tipo | Dettaglio | Quando |
 | --- | --- | --- |
-| `tocco` | GPIO del pad | Pad chiuso meno di `hold_ms` e non ripetuto entro `dbl_ms` |
-| `doppio` | GPIO del pad | Secondo tocco entro `dbl_ms` dal primo |
-| `tenuto` / `rilascio` | GPIO del pad | Pad chiuso oltre `hold_ms` / sua riapertura, con la durata totale |
-| `combo` | GPIO dei pad, per esempio `15+16` | Due o più pad chiusi insieme; annulla i gesti dei singoli pad |
+| `tocco` | Dito | Dito chiuso meno di `hold_ms` e non ripetuto entro `dbl_ms` |
+| `doppio` | Dito | Secondo tocco entro `dbl_ms` dal primo |
+| `tenuto` / `rilascio` | Dito | Dito chiuso oltre `hold_ms` / sua riapertura, con la durata totale |
+| `combo` | Dita, per esempio `indice+medio` | Due o più dita chiuse insieme; annulla i gesti delle singole dita |
 | `scatto` | `destra`, `su_destra`, `su`, … (8 direzioni) | Movimento rapido del polso: almeno `g_angle` gradi a `g_peak` gradi/s |
 | `rotazione` | `oraria` / `antioraria`, vista dal polso | Rotazione della mano su se stessa di almeno `flip_deg` gradi in meno di `flip_ms` |
 | `scossa` | Numero di tratti | Almeno `shake_n` movimenti rapidi alternati avanti e indietro |
@@ -266,7 +275,7 @@ risultare una rotazione oraria.
 
 | Parametro | Valore iniziale | Effetto |
 | --- | --- | --- |
-| `hold_ms` | `400` | Millisecondi dopo cui un pad chiuso diventa «tenuto» |
+| `hold_ms` | `400` | Millisecondi dopo cui un dito chiuso diventa «tenuto»; separa anche il tocco dal tenuto di anulare e mignolo |
 | `dbl_ms` | `250` | Pausa massima tra i due tocchi di un doppio tocco; è anche il ritardo con cui arriva un tocco semplice |
 | `g_peak` | `150` | Velocità di picco minima, in gradi/s, perché un movimento conti come gesto |
 | `g_angle` | `15` | Ampiezza minima di uno scatto, in gradi |
@@ -274,25 +283,16 @@ risultare una rotazione oraria.
 | `shake_n` | `3` | Tratti alternati minimi di una scossa |
 
 <a id="it-struttura"></a>
-### Struttura del progetto e programmi sperimentali
+### Struttura del progetto
 
 | Percorso | Contenuto |
 | --- | --- |
-| [firmware/platformio.ini](firmware/platformio.ini) | Scheda, ambiente di compilazione e dipendenze |
-| [firmware/src/main.cpp](firmware/src/main.cpp) | Firmware attivo: mouse BLE, MPU6050 e due contatti |
+| [firmware/platformio.ini](firmware/platformio.ini) | Scheda, ambienti di compilazione e dipendenze |
+| [firmware/src/main.cpp](firmware/src/main.cpp) | Firmware: mouse BLE, MPU6050, contatti delle dita e gesti |
+| [firmware/diagnostics/mpu_check.cpp](firmware/diagnostics/mpu_check.cpp) | Diagnostica del sensore: scansione I²C e valori grezzi (ambiente `mpu_check`) |
+| [docs/protocollo.md](docs/protocollo.md) | Protocollo tra guanto e computer |
 | [tools/eous_tune.py](tools/eous_tune.py) | Calibrazione, regolazione e gesti dal PC attraverso la seriale USB |
-| [tools/eous_gui.py](tools/eous_gui.py), [tools/eous_gui.html](tools/eous_gui.html) | Interfaccia grafica nel browser: cursore virtuale e regolazioni |
-| [firmware/src/touch_test_2.cpp](firmware/src/touch_test_2.cpp) | Esperimento: contatti verso GND oppure scansione dei collegamenti tra GPIO15–18; attualmente `MODE 2` |
-| [firmware/test/touch_test_1.cpp](firmware/test/touch_test_1.cpp) | Esperimento: touch capacitivo su GPIO4 e contatto verso GND su GPIO15 |
-| [firmware/test/mpu_test_1.cpp](firmware/test/mpu_test_1.cpp) | Esperimento: scansione I²C e lettura di accelerometro, giroscopio e temperatura |
-| [firmware/test/mpu_test_2.cpp](firmware/test/mpu_test_2.cpp) | Prototipo mouse BLE con giroscopio o movimento di prova a quadrato |
-| [firmware/test/ble_test.cpp](firmware/test/ble_test.cpp) | Esperimento BLE: dispositivo “Eous” che notifica un contatore |
-
-Questi esperimenti sono programmi autonomi con proprie funzioni `setup()` e
-`loop()`, non una suite di test automatizzati. Per eseguirne uno va predisposta
-una compilazione separata che selezioni un solo programma. In particolare,
-la scansione tra GPIO di `touch_test_2.cpp` usa un cablaggio diverso dai contatti
-verso GND del firmware principale.
+| [tools/eous_gui.py](tools/eous_gui.py), [tools/eous_gui.html](tools/eous_gui.html) | Interfaccia grafica nel browser: cursore virtuale, regolazioni e gesti |
 
 <a id="it-problemi"></a>
 ### Risoluzione dei problemi
@@ -301,7 +301,8 @@ verso GND del firmware principale.
 | --- | --- |
 | Sensore non disponibile o calibrazione fallita | Controlla alimentazione, massa comune, SDA su GPIO8, SCL su GPIO9 e AD0 a GND, poi riavvia. I clic restano disponibili. |
 | Cursore che si muove a riposo | Appoggia il sensore e lascialo fermo per due secondi: l'offset si corregge da solo. Se necessario aumenta `deadzone`. |
-| Clic non rilevati | Verifica che ogni contatto chiuda il GPIO corretto verso GND e che il mouse sia connesso. |
+| Clic non rilevati | Verifica che ogni contatto chiuda il GPIO corretto verso GND, che il mouse sia connesso e che il guanto non sia in pausa (un tocco del mignolo la disattiva). |
+| Rotella o clic centrale assenti | Rimuovi «Eous Mouse» dalle impostazioni Bluetooth e associalo di nuovo. |
 | Mouse non visibile o associazione non riuscita | Controlla alimentazione e messaggi seriali; se esiste una vecchia associazione, rimuovila dal computer e ripeti l'associazione. |
 | Nessun messaggio seriale | Controlla cavo USB dati, porta selezionata e velocità di 115200 baud; riavvia con il monitor aperto per leggere i messaggi iniziali. |
 
@@ -318,9 +319,9 @@ Il progetto è distribuito con [licenza MIT](LICENSE).
 ## English
 
 Eous is a Bluetooth Low Energy (BLE HID) mouse prototype based on the ESP32-S3.
-An MPU6050 gyroscope controls the pointer, while two buttons or contacts wired
-to ground provide left and right clicks. The computer uses its built-in Bluetooth
-mouse support, without a dedicated application.
+An MPU6050 gyroscope controls the pointer, while four finger contacts, closed by
+touching the thumb, provide clicks, scrolling and pause. The computer uses its
+built-in Bluetooth mouse support, without a dedicated application.
 
 ### Table of contents
 
@@ -332,7 +333,7 @@ mouse support, without a dedicated application.
 - [Adjustments](#en-adjustments)
 - [Calibration and tuning from the PC](#en-calibration)
 - [Gestures](#en-gestures)
-- [Project structure and experimental programs](#en-structure)
+- [Project structure](#en-structure)
 - [Troubleshooting](#en-troubleshooting)
 - [License](#en-license)
 
@@ -342,12 +343,17 @@ mouse support, without a dedicated application.
 - The device appears on the computer as **Eous Mouse**.
 - Rotation around the sensor's Z axis controls horizontal movement; rotation
   around its X axis controls vertical movement.
-- Closing the contact between GPIO15 and GND presses the left mouse button;
-  GPIO16 to GND presses the right button. Keeping a contact closed holds the
-  button down, including for dragging.
-- The contact between GPIO17 and GND is the clutch: while it is closed the
-  pointer stays still, like lifting a mouse to reposition your hand. The
-  behaviour can be inverted or turned off.
+- Each finger closes its own contact by touching the thumb, which is wired to GND:
+
+  | Finger | GPIO | Function |
+  | --- | --- | --- |
+  | Index | 15 | Left click; held, it drags |
+  | Middle | 16 | Right click |
+  | Ring | 17 | Wheel: a tap is a middle click; held, the pointer stops and moving the hand scrolls vertically and horizontally |
+  | Little | 18 | Pause: a tap turns it on or off; held, the pause lasts while it stays closed |
+
+- While paused the glove does not move the pointer, click, scroll or recognize
+  movement gestures: you can move your hands freely.
 - The firmware debounces contacts for 20 ms, reads the sensor every 5 ms and
   sends the mouse state every 10 ms when the computer has enabled HID
   notifications.
@@ -359,11 +365,11 @@ mouse support, without a dedicated application.
   stored offset is used. If the sensor is unavailable, the buttons keep working.
 - Sensitivity, deadzone, pointer acceleration and sensor orientation are tuned
   from the computer over the serial port, without rebuilding.
-- Alongside pointer movement, the firmware recognizes pad and hand gestures and
-  reports them to the computer over serial. They do not run any command yet.
+- In parallel, the firmware recognizes finger and hand gestures and reports them to
+  the computer using the [protocol](docs/protocollo.md) described in `docs/`
+  (in Italian). They do not run any command yet.
 
-The current version does not implement scrolling or a middle click. The Bluetooth
-battery level is set to 100% as a placeholder; it is not a real measurement.
+The Bluetooth battery level is set to 100% as a placeholder; it is not a real measurement.
 
 <a id="en-components"></a>
 ### Components and tools
@@ -372,8 +378,8 @@ battery level is set to 100% as a placeholder; it is not a real measurement.
   with 16 MB flash and the `qio_opi` PSRAM configuration. Check that your board
   matches these settings.
 - MPU6050 module compatible with a 3.3 V supply and 3.3 V I²C signals.
-- Two normally open buttons, or two pairs of terminals that close an electrical
-  contact to GND.
+- Four finger contacts and one thumb contact (for example copper tape), or four
+  normally open buttons to GND.
 - Jumper wires and, optionally, a breadboard.
 - USB data cable to power the board and upload the firmware.
 - Computer with BLE HID mouse support and PlatformIO installed (for example,
@@ -402,20 +408,18 @@ The numbers refer to **GPIO numbers**, not physical header positions on the boar
 The I²C bus runs at 400 kHz. Check your module's power supply specifications
 before connecting VCC; SDA and SCL must use 3.3 V logic levels.
 
-#### Button / contact terminals
+#### Finger contacts
 
-| Terminal or button | First end | Second end | Action when the contact is closed |
+| Contact | First end | Second end | Function |
 | --- | --- | --- | --- |
-| Left | GPIO15 | GND | Left mouse button held down |
-| Right | GPIO16 | GND | Right mouse button held down |
-| Clutch (optional) | GPIO17 | GND | Pointer held still while the contact is closed |
-| Gesture pad (optional) | GPIO18 | GND | No mouse action: gestures only |
+| Index | GPIO15 | GND (thumb) | Left click |
+| Middle | GPIO16 | GND (thumb) | Right click |
+| Ring | GPIO17 | GND (thumb) | Wheel: middle click and scrolling |
+| Little | GPIO18 | GND (thumb) | Pause |
 
-The four GPIO pins are the finger pads and GND goes to the thumb: each finger
-closes its own contact by touching the thumb. They use `INPUT_PULLUP`: an open
-contact reads HIGH, and closing it to GND reads LOW. The pull-up is internal, so no
-external resistor is needed. With nothing connected to GPIO17 the clutch never
-engages. All four pads also produce the gestures described below.
+The GPIO pins use `INPUT_PULLUP`: an open contact reads HIGH, and closing it to GND
+reads LOW. The pull-up is internal, so no external resistor is needed. All four
+contacts also produce the gestures described below.
 
 ```text
 ESP32-S3                         MPU6050
@@ -425,10 +429,10 @@ GPIO8 -------------------------- SDA
 GPIO9 -------------------------- SCL
 GND ---------------------------- AD0
 
-GPIO15 ---- [left contact] ------ GND
-GPIO16 ---- [right contact] ----- GND
-GPIO17 ---- [clutch] ------------ GND
-GPIO18 ---- [gesture pad] ------- GND
+GPIO15 ---- [index] ----+
+GPIO16 ---- [middle] ---+
+GPIO17 ---- [ring] -----+---- [thumb] ---- GND
+GPIO18 ---- [little] ---+
 
 Computer -- USB ---------------- ESP32-S3 (power / upload / logs)
 Computer <------ Bluetooth -----> ESP32-S3 (BLE HID mouse)
@@ -461,8 +465,9 @@ If PlatformIO does not select the correct port, list ports with `pio device list
 add `--upload-port PORT` to the upload command and `--port PORT` to the monitor
 command, replacing `PORT` with your board's port.
 
-The setting `build_src_filter = +<main.cpp>` builds only the main firmware;
-experimental programs are excluded.
+The `esp32s3` environment is the default. The `mpu_check` environment instead
+uploads a sensor diagnostic program (I²C bus scan and raw values):
+`pio run -d firmware -e mpu_check -t upload`. Upload the normal firmware again afterwards.
 
 <a id="en-startup"></a>
 ### Startup and Bluetooth pairing
@@ -475,6 +480,10 @@ experimental programs are excluded.
 3. Open your computer's Bluetooth settings and pair **Eous Mouse**.
 4. Rotate the sensor to move the pointer and close the contacts to test clicks.
 
+If the glove was paired with an earlier firmware version, remove it from the
+Bluetooth settings and pair it again: the computer stores the mouse description,
+which changed when the wheel was added.
+
 After a disconnection, the ESP32-S3 resumes Bluetooth advertising. To recalibrate
 the gyroscope, put the sensor down and leave it still for two seconds.
 
@@ -485,8 +494,7 @@ The constants are at the beginning of [main.cpp](firmware/src/main.cpp).
 
 | Constant | Current value | Effect |
 | --- | --- | --- |
-| `LEFT_PIN` / `RIGHT_PIN` | `15` / `16` | GPIO pins for the left and right contacts |
-| `CLUTCH_PIN` | `17` | GPIO pin for the clutch contact |
+| `INDEX_PIN` / `MIDDLE_PIN` / `RING_PIN` / `PINKY_PIN` | `15` / `16` / `17` / `18` | GPIO pins for the index, middle, ring and little finger contacts |
 | `SDA_PIN` / `SCL_PIN` | `8` / `9` | I²C bus GPIO pins |
 | `MPU_ADDR` | `0x68` | Sensor address with AD0 connected to GND |
 | `DEBOUNCE_MS` | `20` | Contact debounce time |
@@ -520,7 +528,7 @@ python tools/eous_tune.py
 | `assi` | Learns from two movements which rotation means right and which means up |
 | `drift` | Records a movement that returns to its starting point and reports where any drift comes from |
 | `live` / `registra FILE` | Shows the sensor data in real time / saves it as CSV |
-| `gesti` | Shows the gestures recognized by the firmware and the closed pads |
+| `gesti` | Shows closed fingers, mode and gestures sent by the glove |
 
 | Parameter | Initial value | Effect |
 | --- | --- | --- |
@@ -530,8 +538,8 @@ python tools/eous_tune.py
 | `acc_max` | `1` | Maximum acceleration multiplier; `1` turns it off |
 | `filt_hz` | `3` | Filter: cutoff frequency with the hand still, in Hz; lower damps more, `0` turns it off |
 | `filt_beta` | `0.1` | Filter: how many Hz the cutoff rises per degree/s of hand speed |
-| `click_ms` | `120` | Milliseconds the pointer stays still after each button press or release; `0` turns it off |
-| `clutch` | `2` | Clutch: `0` unused, `1` contact closed to move, `2` contact closed to hold still |
+| `click_ms` | `120` | Milliseconds the pointer stays still after each click press or release; `0` turns it off |
+| `scroll` | `0.3` | Wheel notches per degree of movement with the ring finger closed; a negative value reverses the direction |
 | `autobias` | `1` | `1` corrects the gyroscope offset automatically while the sensor is still |
 | `x_gx` … `y_gz` | X = −gz, Y = −gx | Contribution of each gyroscope axis to pointer movement |
 
@@ -545,25 +553,26 @@ python tools/eous_gui.py
 The page is served on `127.0.0.1` only and needs no Internet connection. The
 console and the graphical interface cannot use the serial port at the same time.
 
-The protocol is plain text, one command per line: `get`, `set name value`,
-`stream 0|1`, `save`, `reset`. It can therefore be tried from the serial monitor too.
+Commands and messages are text lines described in [docs/protocollo.md](docs/protocollo.md)
+(in Italian): they can be tried from the serial monitor too.
 
 <a id="en-gestures"></a>
 ### Gestures
 
 The firmware recognizes gestures on the ESP32, alongside pointer movement: a hand
-gesture also moves the pointer. Each gesture is sent over serial as a line
-`G,type,detail,duration ms,amplitude degrees,peak degrees/s`, also visible in the
-serial monitor. The graphical interface shows them in the «Gesti riconosciuti dal
-firmware» panel; in the console, use the `gesti` command. Gesture names are in
-Italian.
+gesture also moves the pointer. Movement gestures are not recognized while paused
+or scrolling. Each gesture is sent as a `G` line of the [protocol](docs/protocollo.md),
+also visible in the serial monitor, together with the fingers closed at that moment.
+The graphical interface shows them in the «Gesti riconosciuti dal firmware» panel;
+in the console, use the `gesti` command. Gesture and finger names are in Italian
+(`indice`, `medio`, `anulare`, `mignolo`).
 
 | Type | Detail | When |
 | --- | --- | --- |
-| `tocco` (tap) | Pad GPIO | Pad closed for less than `hold_ms` and not repeated within `dbl_ms` |
-| `doppio` (double tap) | Pad GPIO | Second tap within `dbl_ms` of the first |
-| `tenuto` / `rilascio` (hold / release) | Pad GPIO | Pad closed longer than `hold_ms` / its release, with the total duration |
-| `combo` | Pad GPIOs, for example `15+16` | Two or more pads closed together; cancels the single-pad gestures |
+| `tocco` (tap) | Finger | Finger closed for less than `hold_ms` and not repeated within `dbl_ms` |
+| `doppio` (double tap) | Finger | Second tap within `dbl_ms` of the first |
+| `tenuto` / `rilascio` (hold / release) | Finger | Finger closed longer than `hold_ms` / its release, with the total duration |
+| `combo` | Fingers, for example `indice+medio` | Two or more fingers closed together; cancels the single-finger gestures |
 | `scatto` (flick) | `destra`, `su_destra`, `su`, … (8 directions) | Quick wrist movement: at least `g_angle` degrees at `g_peak` degrees/s |
 | `rotazione` (rotation) | `oraria` / `antioraria` (clockwise / counterclockwise, seen from the wrist) | Hand rolling on itself by at least `flip_deg` degrees in under `flip_ms` |
 | `scossa` (shake) | Number of strokes | At least `shake_n` quick alternating back-and-forth movements |
@@ -577,7 +586,7 @@ the palm from down to up should register as a clockwise rotation.
 
 | Parameter | Initial value | Effect |
 | --- | --- | --- |
-| `hold_ms` | `400` | Milliseconds after which a closed pad becomes a hold |
+| `hold_ms` | `400` | Milliseconds after which a closed finger becomes a hold; also separates tap from hold for the ring and little fingers |
 | `dbl_ms` | `250` | Maximum pause between the two taps of a double tap; also the delay before a single tap is reported |
 | `g_peak` | `150` | Minimum peak speed, in degrees/s, for a movement to count as a gesture |
 | `g_angle` | `15` | Minimum flick amplitude, in degrees |
@@ -585,25 +594,16 @@ the palm from down to up should register as a clockwise rotation.
 | `shake_n` | `3` | Minimum alternating strokes of a shake |
 
 <a id="en-structure"></a>
-### Project structure and experimental programs
+### Project structure
 
 | Path | Contents |
 | --- | --- |
-| [firmware/platformio.ini](firmware/platformio.ini) | Board, build environment and dependencies |
-| [firmware/src/main.cpp](firmware/src/main.cpp) | Active firmware: BLE mouse, MPU6050 and two contacts |
+| [firmware/platformio.ini](firmware/platformio.ini) | Board, build environments and dependencies |
+| [firmware/src/main.cpp](firmware/src/main.cpp) | Firmware: BLE mouse, MPU6050, finger contacts and gestures |
+| [firmware/diagnostics/mpu_check.cpp](firmware/diagnostics/mpu_check.cpp) | Sensor diagnostics: I²C scan and raw values (`mpu_check` environment) |
+| [docs/protocollo.md](docs/protocollo.md) | Protocol between glove and computer (in Italian) |
 | [tools/eous_tune.py](tools/eous_tune.py) | Calibration, tuning and gestures from the PC over USB serial |
-| [tools/eous_gui.py](tools/eous_gui.py), [tools/eous_gui.html](tools/eous_gui.html) | Graphical interface in the browser: virtual pointer and adjustments |
-| [firmware/src/touch_test_2.cpp](firmware/src/touch_test_2.cpp) | Experiment: contacts to GND or connection scanning between GPIO15–18; currently `MODE 2` |
-| [firmware/test/touch_test_1.cpp](firmware/test/touch_test_1.cpp) | Experiment: capacitive touch on GPIO4 and a contact to GND on GPIO15 |
-| [firmware/test/mpu_test_1.cpp](firmware/test/mpu_test_1.cpp) | Experiment: I²C scan and accelerometer, gyroscope and temperature readings |
-| [firmware/test/mpu_test_2.cpp](firmware/test/mpu_test_2.cpp) | BLE mouse prototype with gyroscope input or square test movement |
-| [firmware/test/ble_test.cpp](firmware/test/ble_test.cpp) | BLE experiment: an “Eous” device that sends counter notifications |
-
-These experiments are standalone programs with their own `setup()` and `loop()`
-functions, rather than an automated test suite. Running one requires a separate
-build configuration that selects a single program. In particular, the GPIO
-connection scan in `touch_test_2.cpp` uses different wiring from the main
-firmware's contacts to GND.
+| [tools/eous_gui.py](tools/eous_gui.py), [tools/eous_gui.html](tools/eous_gui.html) | Graphical interface in the browser: virtual pointer, adjustments and gestures |
 
 <a id="en-troubleshooting"></a>
 ### Troubleshooting
@@ -612,7 +612,8 @@ firmware's contacts to GND.
 | --- | --- |
 | Sensor unavailable or calibration failed | Check power, common ground, SDA on GPIO8, SCL on GPIO9 and AD0 to GND, then restart. Clicks remain available. |
 | Pointer moves while the sensor is still | Put the sensor down and leave it still for two seconds: the offset corrects itself. Raise `deadzone` if needed. |
-| Clicks are not detected | Check that each contact closes the correct GPIO to GND and that the mouse is connected. |
+| Clicks are not detected | Check that each contact closes the correct GPIO to GND, that the mouse is connected and that the glove is not paused (a little finger tap resumes it). |
+| No wheel or middle click | Remove «Eous Mouse» from the Bluetooth settings and pair it again. |
 | Mouse is not visible or pairing fails | Check power and serial messages; if an old pairing exists, remove it from the computer and pair again. |
 | No serial messages | Check the USB data cable, selected port and 115200 baud rate; restart with the monitor open to read startup messages. |
 

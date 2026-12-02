@@ -33,7 +33,7 @@ DESCRIPTIONS = {
     "acc_max": "accelerazione: moltiplicatore massimo (1 = spenta)",
     "filt_hz": "filtro: frequenza di taglio a mano ferma, Hz (0 = spento)",
     "filt_beta": "filtro: Hz di taglio in più per ogni °/s di velocità",
-    "clutch": "frizione su GPIO17: 0 = no, 1 = premuta per muovere, 2 = premuta per bloccare",
+    "scroll": "scorrimento con l'anulare: scatti di rotella per grado (negativo = invertito)",
     "click_ms": "ms di cursore fermo dopo ogni pressione o rilascio di un pulsante",
     "autobias": "1 = l'offset si corregge da solo quando il sensore è fermo",
     "hold_ms": "pad: chiuso più a lungo di così diventa «tenuto», ms",
@@ -48,30 +48,39 @@ DESCRIPTIONS = {
 # Un campione per ogni report del mouse. t: secondi dal primo campione; acc: g;
 # gyro: °/s medi dall'ultimo report (offset incluso); dx, dy: pixel inviati; flags: stato.
 Sample = collections.namedtuple("Sample", "t acc gyro dx dy flags")
-SATURATED, CLUTCHED, CLICKING = 1, 2, 4  # bit di Sample.flags
-PAD_SHIFT = 3  # i bit da 3 a 6 di Sample.flags sono i pad chiusi
-PAD_PINS = (15, 16, 17, 18)
+SATURATED, PAUSED, CLICKING, SCROLLING = 1, 2, 4, 8  # bit di Sample.flags
+FINGER_SHIFT = 4  # i bit da 4 a 7 di Sample.flags sono le dita chiuse
+FINGERS = ("indice", "medio", "anulare", "mignolo")
+PROTOCOL = 1  # versione di docs/protocollo.md che questi strumenti sanno leggere
 
-# Evento riconosciuto dal firmware (riga "G,..."): tipo, dettaglio, durata in ms,
-# ampiezza in gradi e velocità di picco in °/s.
-Gesture = collections.namedtuple("Gesture", "kind detail ms angle peak")
+# Messaggi del guanto (docs/protocollo.md). ms: tempo del guanto; fingers: dita
+# chiuse, "-" se nessuna.
+Touch = collections.namedtuple("Touch", "ms fingers")                  # riga T
+Mode = collections.namedtuple("Mode", "ms mode")                       # riga M
+Gesture = collections.namedtuple(                                      # riga G
+    "Gesture", "seq ms fingers kind detail duration angle peak")
 PAD_GESTURES = ("tocco", "doppio", "tenuto", "rilascio", "combo")
 
 
-def describe(gesture):
-    """Descrizione leggibile di un evento del firmware."""
-    detail = gesture.detail.replace("_", "-")
-    if gesture.kind in PAD_GESTURES:
-        text = f"{gesture.kind} pad {detail}"
-        return text + (f" ({gesture.ms} ms)" if gesture.kind in ("tenuto", "rilascio") else "")
-    if gesture.kind == "scossa":
-        return f"scossa: {detail} tratti in {gesture.ms} ms, picco {gesture.peak:.0f} °/s"
-    measures = f"{gesture.angle:.0f}° in {gesture.ms} ms, picco {gesture.peak:.0f} °/s"
-    if gesture.kind == "ritorno":
+def describe(event):
+    """Descrizione leggibile di un messaggio T, M o G."""
+    if isinstance(event, Touch):
+        return f"dita chiuse: {event.fingers.replace('-', 'nessuna')}"
+    if isinstance(event, Mode):
+        return f"modalità: {event.mode}"
+    detail = event.detail.replace("_", "-")
+    held = "" if event.fingers == "-" else f"  [dita chiuse: {event.fingers}]"
+    if event.kind in PAD_GESTURES:
+        timing = f" ({event.duration} ms)" if event.kind in ("tenuto", "rilascio") else ""
+        return f"{event.kind} {detail}{timing}"
+    if event.kind == "scossa":
+        return f"scossa: {detail} tratti in {event.duration} ms, picco {event.peak:.0f} °/s{held}"
+    measures = f"{event.angle:.0f}° in {event.duration} ms, picco {event.peak:.0f} °/s{held}"
+    if event.kind == "ritorno":
         return f"ritorno {detail}, ignorato: {measures}"
-    if gesture.kind == "scartato":
+    if event.kind == "scartato":
         return f"scartato ({detail}): {measures}"
-    return f"{gesture.kind} {detail}: {measures}"
+    return f"{event.kind} {detail}: {measures}"
 
 
 class DeviceError(Exception):
@@ -206,7 +215,9 @@ class Device:
         self.buffer = b""
         self.backlog = []  # righe di dati arrivate mentre si aspettava la risposta a un comando
         self.bias_updates = 0  # quante volte il firmware ha comunicato un nuovo offset
-        self.gestures = collections.deque(maxlen=200)  # eventi ricevuti e non ancora letti
+        self.events = collections.deque(maxlen=200)  # messaggi T, M e G ricevuti e non ancora letti
+        self.next_seq = None  # numero atteso del prossimo gesto
+        self.lost = 0         # gesti persi, secondo i numeri progressivi
         self.info = {}
         self.params = {}
         self._connect()
@@ -234,8 +245,8 @@ class Device:
                 reply.append(line)
             elif line[:2] in ("D,", "B,"):
                 self.backlog.append(line)
-            elif line.startswith("G,"):
-                self._gesture(line)
+            else:
+                self._event(line)
         raise DeviceError(f"nessuna risposta al comando '{text}'")
 
     def refresh(self):
@@ -248,6 +259,10 @@ class Device:
             raise DeviceError("risposta non valida") from None
         if "sens" not in params or "lsb_per_dps" not in info:
             raise DeviceError("risposta incompleta")
+        if info.get("protocol") != PROTOCOL:
+            raise DeviceError(
+                f"il firmware usa il protocollo {info.get('protocol', 0):g}, questi strumenti il {PROTOCOL}: "
+                "ricarica il firmware o aggiorna gli strumenti")
         self.info, self.params = info, params
 
     def _connect(self):
@@ -258,7 +273,9 @@ class Device:
             try:
                 self.refresh()
                 break
-            except DeviceError:
+            except DeviceError as error:
+                if "protocollo" in str(error):
+                    raise
                 if time.monotonic() > deadline:
                     raise DeviceError(
                         "la scheda non risponde. Hai caricato il firmware aggiornato? "
@@ -289,11 +306,22 @@ class Device:
         finally:
             self.command("stream 0")
 
-    def _gesture(self, line):
+    def _event(self, line):
+        """Interpreta una riga T, M o G; le altre vengono ignorate, come chiede il protocollo.
+        I campi in più in fondo a una riga sono ammessi e ignorati."""
         parts = line.split(",")
         with contextlib.suppress(ValueError):
-            if len(parts) == 6:
-                self.gestures.append(Gesture(parts[1], parts[2], int(parts[3]), float(parts[4]), float(parts[5])))
+            if parts[0] == "T" and len(parts) >= 3:
+                self.events.append(Touch(int(parts[1]), parts[2]))
+            elif parts[0] == "M" and len(parts) >= 3:
+                self.events.append(Mode(int(parts[1]), parts[2]))
+            elif parts[0] == "G" and len(parts) >= 9:
+                gesture = Gesture(int(parts[1]), int(parts[2]), parts[3], parts[4], parts[5],
+                                  int(parts[6]), float(parts[7]), float(parts[8]))
+                if self.next_seq is not None and gesture.seq > self.next_seq:
+                    self.lost += gesture.seq - self.next_seq
+                self.next_seq = gesture.seq + 1
+                self.events.append(gesture)
 
     def _samples(self):
         lsb_dps, lsb_g = self.info["lsb_per_dps"], self.info["lsb_per_g"]
@@ -304,19 +332,19 @@ class Device:
             if line is None:
                 raise DeviceError("il sensore non manda dati: controlla i messaggi [MPU] all'avvio")
             parts = line.split(",")
-            if parts[0] == "G":
-                self._gesture(line)
+            if parts[0] in ("T", "M", "G"):
+                self._event(line)
                 continue
-            if parts[0] == "B" and len(parts) == 4:
+            if parts[0] == "B" and len(parts) >= 4:
                 # Il firmware ha corretto da solo l'offset del giroscopio.
                 with contextlib.suppress(ValueError):
-                    self.params.update(zip(("bias_x", "bias_y", "bias_z"), map(float, parts[1:])))
+                    self.params.update(zip(("bias_x", "bias_y", "bias_z"), map(float, parts[1:4])))
                     self.bias_updates += 1
                 continue
-            if parts[0] != "D" or len(parts) != 11:
+            if parts[0] != "D" or len(parts) < 11:
                 continue
             try:
-                us, ax, ay, az, gx, gy, gz, dx, dy, flags = (int(p) for p in parts[1:])
+                us, ax, ay, az, gx, gy, gz, dx, dy, flags = (int(p) for p in parts[1:11])
             except ValueError:
                 continue
             if last_us is not None:
@@ -433,25 +461,24 @@ class Shell(cmd.Cmd):
                           f" | cursore {sample.dx:+4d} {sample.dy:+4d} ", end="", flush=True)
 
     def do_gesti(self, arg):
-        """gesti [SECONDI]: mostra i gesti riconosciuti dal firmware e i pad chiusi.
+        """gesti [SECONDI]: mostra dita, modalità e gesti mandati dal guanto (righe T, M e G).
         Senza durata continua fino a Ctrl+C."""
         try:
             seconds = float(arg) if arg.strip() else math.inf
         except ValueError:
             print("Uso: gesti [SECONDI]")
             return
-        print("Tocca i pad con il pollice o muovi la mano. Ctrl+C per fermare.")
-        self.dev.gestures.clear()
-        last_pads = 0
+        print("Tocca il pollice con le dita o muovi la mano. Ctrl+C per fermare.")
+        self.dev.events.clear()
+        lost = self.dev.lost
         with self.dev.stream() as samples:
             for sample in samples:
-                while self.dev.gestures:
-                    print(f"  {sample.t:7.2f} s  {describe(self.dev.gestures.popleft())}")
-                pads = sample.flags >> PAD_SHIFT
-                if pads != last_pads:
-                    closed = [str(pin) for i, pin in enumerate(PAD_PINS) if pads & (1 << i)]
-                    print(f"  {sample.t:7.2f} s  pad chiusi: {'+'.join(closed) or 'nessuno'}")
-                    last_pads = pads
+                while self.dev.events:
+                    event = self.dev.events.popleft()
+                    print(f"  {event.ms / 1000:9.2f} s  {describe(event)}")
+                if self.dev.lost != lost:
+                    print(f"  attenzione: {self.dev.lost - lost} gesti persi")
+                    lost = self.dev.lost
                 if sample.t >= seconds:
                     return
 
@@ -558,7 +585,7 @@ class Shell(cmd.Cmd):
         period = self.dev.info["send_ms"] / 1000
         lost = sum(1 for a, b in zip(recorded, recorded[1:]) if b.t - a.t > 1.5 * period)
         saturated = sum(1 for s in recorded if s.flags & SATURATED)
-        frozen = sum(1 for s in recorded if s.flags & (CLUTCHED | CLICKING))
+        frozen = sum(1 for s in recorded if s.flags & (PAUSED | CLICKING | SCROLLING))
         peak = max(norm(sub(s.gyro, bias)) for s in recorded)
         expected = [dot(x_row, per_axis) * p["sens"], dot(y_row, per_axis) * p["sens"]]
         sent = [sum(s.dx for s in recorded), sum(s.dy for s in recorded)]
@@ -598,8 +625,8 @@ class Shell(cmd.Cmd):
                 "correggere gli assi con l'accelerometro nel firmware.")
         if frozen:
             findings.append(
-                f"Per {frozen * period:.1f} s il cursore è rimasto fermo per la frizione o per il blocco "
-                "al click: il movimento fatto in quel tempo non è stato inviato.")
+                f"Per {frozen * period:.1f} s il cursore è rimasto fermo per pausa, scorrimento o blocco "
+                "al clic: il movimento fatto in quel tempo non è stato inviato.")
         elif norm(sub(sent, expected)) > tolerance_px:
             findings.append(
                 "Il firmware ha inviato un movimento diverso dalla somma degli angoli: è l'effetto di "
