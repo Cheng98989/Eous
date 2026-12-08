@@ -1,0 +1,4 @@
+# Bozze visive generate da bozze_mano.py (render, video, .blend): restano solo in locale
+hardware/case/bozze/
+__pycache__/
+*.blend1
