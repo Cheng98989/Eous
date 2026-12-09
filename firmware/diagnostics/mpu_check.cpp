@@ -1,7 +1,10 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-// Test MPU6050 su ESP32-S3: SDA = GPIO8, SCL = GPIO9 (AD0 a GND -> indirizzo 0x68)
+// Diagnostica MPU6050 su ESP32-S3: SDA = GPIO8, SCL = GPIO9 (AD0 a GND -> indirizzo 0x68).
+// Serve quando il firmware dice "[MPU] non disponibile": elenca i dispositivi sul bus
+// I2C, legge WHO_AM_I e stampa i valori grezzi con le scale predefinite del sensore.
+// Da fermo e in piano l'accelerometro dovrebbe dare circa 0 0 1 g.
 
 constexpr int SDA_PIN = 8;
 constexpr int SCL_PIN = 9;

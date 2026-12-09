@@ -74,8 +74,9 @@ def serial_worker(device, hub, commands, stop):
         for sample in samples:
             hub.publish("sample", [round(sample.t, 4), *(round(g, 2) for g in sample.gyro),
                                    sample.dx, sample.dy, sample.flags])
-            while device.gestures:
-                hub.publish("gesture", device.gestures.popleft()._asdict())
+            while device.events:
+                event = device.events.popleft()
+                hub.publish(type(event).__name__.lower(), event._asdict())  # touch, mode, gesture
             if device.bias_updates != bias_updates:  # il firmware ha corretto l'offset da solo
                 bias_updates = device.bias_updates
                 hub.publish("params", {**device.info, **device.params}, remember=True)

@@ -9,11 +9,12 @@
 // Eous: mouse BLE HID. Il computer usa il proprio supporto mouse Bluetooth.
 // MPU6050: SDA -> GPIO8, SCL -> GPIO9, AD0 -> GND, massa comune.
 // Pad delle dita: ognuno chiude il contatto tra il proprio GPIO e il pollice, collegato a GND.
-// Calibrazione e regolazioni dal PC, via seriale: tools/eous_tune.py e tools/eous_gui.py.
-constexpr uint8_t LEFT_PIN = 15;
-constexpr uint8_t RIGHT_PIN = 16;
-constexpr uint8_t CLUTCH_PIN = 17;
-constexpr uint8_t EXTRA_PIN = 18;  // Nessuna funzione mouse: solo gesti.
+// Protocollo verso il PC (USB seriale): docs/protocollo.md. Strumenti: tools/eous_tune.py e tools/eous_gui.py.
+constexpr uint8_t INDEX_PIN = 15;   // Clic sinistro.
+constexpr uint8_t MIDDLE_PIN = 16;  // Clic destro.
+constexpr uint8_t RING_PIN = 17;    // Rotella: tocco = clic centrale, tenuto + movimento = scorrimento.
+constexpr uint8_t PINKY_PIN = 18;   // Pausa: tocco = attiva/disattiva, tenuto = pausa finche' resta chiuso.
+constexpr uint8_t PROTOCOL_VERSION = 1;
 constexpr int SDA_PIN = 8;
 constexpr int SCL_PIN = 9;
 constexpr uint8_t MPU_ADDR = 0x68;
@@ -37,6 +38,7 @@ constexpr float GESTURE_MOVE_DPS = 25.0f;    // Sopra questa velocita' la mano s
 constexpr uint32_t QUIET_MS = 120;           // Ferma per questo tempo = movimento finito.
 constexpr uint32_t DECIDE_MS = 300;          // Dopo il primo tratto veloce si decide entro questo tempo.
 constexpr uint32_t RETURN_MS = 400;          // Un gesto opposto entro questo tempo e' la mano che torna indietro.
+constexpr float MIDDLE_CLICK_DEG = 3.0f;     // Un tocco dell'anulare e' un clic centrale se la mano si e' mossa meno di cosi'.
 
 // Parametri regolabili via seriale senza ricompilare. Il comando "save" scrive
 // nella memoria flash quelli fino a SAVED_PARAMS; l'offset del giroscopio cambia
@@ -44,7 +46,7 @@ constexpr uint32_t RETURN_MS = 400;          // Un gesto opposto entro questo te
 // da usare quando all'avvio il sensore non e' fermo.
 enum ParamId {
   SENS, DEADZONE, ACC_LO, ACC_HI, ACC_MAX,
-  FILT_HZ, FILT_BETA, CLUTCH, CLICK_MS, AUTOBIAS,
+  FILT_HZ, FILT_BETA, SCROLL, CLICK_MS, AUTOBIAS,
   HOLD_MS, DBL_MS, G_PEAK, G_ANGLE, FLIP_DEG, FLIP_MS, SHAKE_N,
   X_GX, X_GY, X_GZ, Y_GX, Y_GY, Y_GZ,
   SAVED_PARAMS,
@@ -66,7 +68,7 @@ static Param params[PARAM_COUNT] = {
     {"acc_max", 1.0f},   // Moltiplicatore massimo; 1 = accelerazione spenta.
     {"filt_hz", 3.0f},   // Filtro: frequenza di taglio a mano ferma, in Hz; 0 = filtro spento.
     {"filt_beta", 0.1f}, // Filtro: di quanti Hz sale il taglio per ogni grado/s di velocita'.
-    {"clutch", 2.0f},    // Frizione su CLUTCH_PIN: 0 = non usata, 1 = premuta per muovere, 2 = premuta per bloccare.
+    {"scroll", 0.3f},    // Scorrimento: scatti di rotella per grado di movimento; negativo = verso invertito.
     {"click_ms", 120.0f},// Il cursore resta fermo per questo tempo dopo ogni pressione o rilascio di un pulsante.
     {"autobias", 1.0f},  // 1 = l'offset si corregge da solo quando il sensore resta fermo.
     {"hold_ms", 400.0f}, // Pad: chiuso piu' a lungo di cosi' diventa "tenuto".
@@ -101,11 +103,16 @@ struct Button {
   }
 };
 
-static Button pads[] = {{LEFT_PIN}, {RIGHT_PIN}, {CLUTCH_PIN}, {EXTRA_PIN}};
+// Nei messaggi verso il PC le dita si chiamano per nome, nello stesso ordine dei pad.
+static Button pads[] = {{INDEX_PIN}, {MIDDLE_PIN}, {RING_PIN}, {PINKY_PIN}};
+static const char* const FINGERS[] = {"indice", "medio", "anulare", "mignolo"};
 constexpr uint8_t PAD_COUNT = sizeof(pads) / sizeof(pads[0]);
 static Button& leftButton = pads[0];
-static Button& rightButton = pads[1];
-static Button& clutchButton = pads[2];
+// La funzione di ogni dito dipende solo da questi riferimenti: per scambiare due
+// funzioni basta scambiare gli indici, senza toccare collegamenti e nomi delle dita.
+static Button& rightButton = pads[1];  // Medio.
+static Button& wheelButton = pads[2];  // Anulare.
+static Button& pauseButton = pads[3];
 static NimBLECharacteristic* mouseReport = nullptr;
 static std::atomic<bool> reportSubscribed{false};
 static bool mpuReady = false;
@@ -113,9 +120,14 @@ static bool streaming = false;
 static Preferences prefs;
 static float storedBias[3] = {NAN, NAN, NAN};  // Copia dell'offset nella memoria flash; NAN = mai salvata.
 static float remainderX = 0, remainderY = 0;   // Frazioni di pixel non ancora inviate.
+static float scrollX = 0, scrollY = 0;         // Frazioni di scatti di rotella non ancora inviate.
+static float scrollTravel = 0;                 // Gradi percorsi dalla mano da quando l'anulare e' chiuso.
+static bool pauseLatched = false;              // Pausa attivata con un tocco del mignolo.
+static uint8_t middlePulse = 0;                // Report ancora da inviare con il clic centrale premuto.
 
-// Report ID 1: [pulsanti] [spostamento X] [spostamento Y].
-// I primi due bit rappresentano sinistro e destro; il terzo resta sempre zero.
+// Report ID 1: [pulsanti] [spostamento X] [spostamento Y] [rotella] [rotella orizzontale].
+// Bit dei pulsanti: 0 sinistro, 1 destro, 2 centrale. Cambiare questa descrizione
+// obbliga a rimuovere e ripetere l'associazione Bluetooth: il computer la memorizza.
 static uint8_t REPORT_MAP[] = {
     0x05, 0x01,       // Usage Page: Generic Desktop
     0x09, 0x02,       // Usage: Mouse
@@ -129,8 +141,12 @@ static uint8_t REPORT_MAP[] = {
     0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
     0x95, 0x01, 0x75, 0x05, 0x81, 0x03, // Padding
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, // X, Y
+    0x09, 0x38,                         // Wheel: rotella verticale
     0x15, 0x81, 0x25, 0x7F,             // -127 ... +127
-    0x75, 0x08, 0x95, 0x02, 0x81, 0x06, // Movimento relativo
+    0x75, 0x08, 0x95, 0x03, 0x81, 0x06, // Tre valori relativi da 8 bit
+    0x05, 0x0C, 0x0A, 0x38, 0x02,       // Usage Page: Consumer, Usage: AC Pan (rotella orizzontale)
+    0x15, 0x81, 0x25, 0x7F,
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
     0xC0, 0xC0
 };
 
@@ -327,8 +343,9 @@ static void handleCommand(const char* line) {
   float value = 0;
   int on;
   if (strcmp(line, "get") == 0) {
-    Serial.printf("I,lsb_per_dps,%.1f\nI,lsb_per_g,%.0f\nI,send_ms,%u\n",
-                  LSB_PER_DPS, LSB_PER_G, static_cast<unsigned>(SEND_MS));
+    Serial.printf("I,protocol,%u\nI,lsb_per_dps,%.1f\nI,lsb_per_g,%.0f\nI,send_ms,%u\nI,paused,%d\n",
+                  PROTOCOL_VERSION, LSB_PER_DPS, LSB_PER_G, static_cast<unsigned>(SEND_MS),
+                  pauseLatched || pauseButton.pressed);
     for (const Param& p : params) Serial.printf("P,%s,%.5f\n", p.name, p.value);
   } else if (sscanf(line, "set %15s %f", name, &value) == 2) {
     Param* found = nullptr;
@@ -403,28 +420,89 @@ static void smooth(float& stepX, float& stepY, float speed, float dt) {
   lagY -= stepY;
 }
 
-// ---------- Gesti ----------
-// Eventi per il PC, una riga ciascuno: G,tipo,dettaglio,durata ms,ampiezza gradi,picco gradi/s.
-static void sendGesture(const char* type, const char* detail, uint32_t ms, float angle = 0, float peak = 0) {
-  Serial.printf("G,%s,%s,%lu,%.0f,%.0f\n", type, detail, static_cast<unsigned long>(ms), angle, peak);
-}
-
-// Il dettaglio dei pad sono i loro GPIO, per esempio "15+16".
-static void sendPadGesture(const char* type, uint8_t mask, uint32_t ms) {
-  char detail[16] = "";
-  size_t used = 0;
-  for (uint8_t i = 0; i < PAD_COUNT; ++i) {
-    if (mask & (1 << i)) used += snprintf(detail + used, sizeof(detail) - used, used ? "+%u" : "%u", pads[i].pin);
-  }
-  sendGesture(type, detail, ms);
-}
-
+// ---------- Messaggi verso il PC ----------
 static uint8_t padMask() {
   uint8_t mask = 0;
   for (uint8_t i = 0; i < PAD_COUNT; ++i) {
     if (pads[i].pressed) mask |= 1 << i;
   }
   return mask;
+}
+
+static bool isPaused() { return pauseLatched || pauseButton.pressed; }
+
+// Insieme di dita: nomi uniti da "+", oppure "-" se nessun dito e' chiuso.
+static void formatFingers(uint8_t mask, char* out, size_t size) {
+  size_t used = 0;
+  out[0] = '\0';
+  for (uint8_t i = 0; i < PAD_COUNT; ++i) {
+    if (mask & (1 << i)) used += snprintf(out + used, size - used, used ? "+%s" : "%s", FINGERS[i]);
+  }
+  if (used == 0) snprintf(out, size, "-");
+}
+
+// T,ms,dita: inviato a ogni cambiamento, con l'insieme completo delle dita chiuse.
+static void reportTouches(uint32_t now) {
+  static uint8_t reported = 0;
+  const uint8_t mask = padMask();
+  if (mask == reported) return;
+  reported = mask;
+  char fingers[32];
+  formatFingers(mask, fingers, sizeof(fingers));
+  Serial.printf("T,%lu,%s\n", static_cast<unsigned long>(now), fingers);
+}
+
+// G,seq,ms,dita,tipo,dettaglio,durata ms,ampiezza gradi,picco gradi/s.
+// seq cresce di uno a ogni gesto: un salto dice al PC che ne ha perso qualcuno.
+static void sendGesture(const char* type, const char* detail, uint32_t ms, float angle = 0, float peak = 0) {
+  static uint32_t seq = 0;
+  char fingers[32];
+  formatFingers(padMask(), fingers, sizeof(fingers));
+  Serial.printf("G,%lu,%lu,%s,%s,%s,%lu,%.0f,%.0f\n", static_cast<unsigned long>(seq++),
+                static_cast<unsigned long>(millis()), fingers, type, detail,
+                static_cast<unsigned long>(ms), angle, peak);
+}
+
+static void sendPadGesture(const char* type, uint8_t mask, uint32_t ms) {
+  char detail[32];
+  formatFingers(mask, detail, sizeof(detail));
+  sendGesture(type, detail, ms);
+}
+
+// ---------- Funzioni del guanto ----------
+// Mignolo: pausa. Il cursore si ferma appena il dito tocca il pollice. Al
+// rilascio, un tocco breve inverte la pausa; dopo una pressione lunga si torna
+// com'era prima. M,ms,modo avvisa il PC a ogni cambio.
+static void updatePause(uint32_t now) {
+  static bool was = false, latchedBefore = false, reported = false;
+  static uint32_t since = 0;
+  const bool down = pauseButton.pressed;
+  if (down && !was) {
+    since = now;
+    latchedBefore = pauseLatched;
+  }
+  if (!down && was) pauseLatched = now - since < params[HOLD_MS].value ? !latchedBefore : latchedBefore;
+  was = down;
+  if (isPaused() != reported) {
+    reported = isPaused();
+    Serial.printf("M,%lu,%s\n", static_cast<unsigned long>(now), reported ? "pausa" : "attivo");
+  }
+}
+
+// Anulare: rotella. Mentre e' chiuso la mano scorre invece di muovere il cursore;
+// un tocco breve senza movimento diventa un clic centrale.
+static void updateWheel(uint32_t now) {
+  static bool was = false;
+  static uint32_t since = 0;
+  const bool down = wheelButton.pressed;
+  if (down && !was) {
+    since = now;
+    scrollTravel = 0;
+  }
+  if (!down && was && !isPaused() && now - since < params[HOLD_MS].value && scrollTravel < MIDDLE_CLICK_DEG) {
+    middlePulse = 1;
+  }
+  was = down;
 }
 
 // Pad: ogni pad e' una piccola macchina a stati che produce tocco, doppio tocco,
@@ -660,8 +738,8 @@ static void updateMotion(const float hand[3], float dt, uint32_t now) {
   }
 }
 
-// Elabora una lettura del sensore: gesti di movimento e pixel da inviare.
-static void processSample(const int16_t raw[6], float dt, bool frozen) {
+// Elabora una lettura del sensore: gesti di movimento, scorrimento e pixel da inviare.
+static void processSample(const int16_t raw[6], float dt, bool frozen, bool scrolling, bool gestures) {
   if (params[AUTOBIAS].value != 0) trackBias(raw + 3);
 
   float g[3];  // Velocita' angolare in gradi/s, senza offset.
@@ -680,7 +758,22 @@ static void processSample(const int16_t raw[6], float dt, bool frozen) {
                          xRow[0] * yRow[1] - xRow[1] * yRow[0]};
   const float axisLength = norm3(axis);
   const float hand[3] = {vx, vy, axisLength > 0 ? dot3(axis, g) / axisLength : 0.0f};
-  updateMotion(hand, dt, millis());
+  if (gestures) {
+    updateMotion(hand, dt, millis());
+  } else {
+    motion = MotionState();  // In pausa e durante lo scorrimento la mano si muove liberamente.
+  }
+
+  if (scrolling) {
+    // Ogni grado di movimento vale "scroll" scatti: mano in su = scorre verso l'alto.
+    scrollTravel += speed * dt;
+    if (speed >= params[DEADZONE].value) {
+      scrollX += vx * dt * params[SCROLL].value;
+      scrollY -= vy * dt * params[SCROLL].value;
+    }
+  } else {
+    scrollX = scrollY = 0;
+  }
 
   if (frozen) {
     // Cursore bloccato: si scarta anche il movimento che il filtro stava ancora recuperando.
@@ -730,7 +823,7 @@ static void setupBluetooth() {
   hid.setBatteryLevel(100);
   mouseReport = hid.getInputReport(1);
   mouseReport->setCallbacks(&reportCallbacks);
-  const uint8_t released[] = {0, 0, 0};
+  const uint8_t released[] = {0, 0, 0, 0, 0};
   mouseReport->setValue(released, sizeof(released));
   server->start();
 
@@ -748,7 +841,7 @@ void setup() {
   Serial.begin(115200);
   for (Button& pad : pads) pad.begin();
   delay(1000);
-  Serial.println("\n=== Eous Mouse: pad GPIO15 sinistro, 16 destro, 17 frizione, 18 solo gesti ===");
+  Serial.println("\n=== Eous Mouse: indice clic sinistro, medio clic destro, anulare rotella, mignolo pausa ===");
   loadParams();
   setupMpu();
   setupBluetooth();
@@ -757,6 +850,9 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   for (Button& pad : pads) pad.update(now);
+  reportTouches(now);
+  updatePause(now);
+  updateWheel(now);
   updatePadGestures(now);
   readCommands();
 
@@ -772,11 +868,10 @@ void loop() {
   tickUs += SAMPLE_MS * 1000;
   if (nowUs - tickUs > 4 * SAMPLE_MS * 1000) tickUs = nowUs;  // Dopo una pausa lunga non rincorre.
 
-  // Frizione e blocco al click: premere un contatto muove la mano, quindi per un
-  // attimo dopo ogni pressione o rilascio il cursore non segue il movimento.
-  const int clutchMode = static_cast<int>(params[CLUTCH].value);
-  const bool clutched = (clutchMode == 1 && !clutchButton.pressed) ||
-                        (clutchMode == 2 && clutchButton.pressed);
+  // Il cursore resta fermo in pausa, durante lo scorrimento e, per un attimo, dopo
+  // ogni pressione o rilascio di un clic: premere un contatto muove la mano.
+  const bool paused = isPaused();
+  const bool scrolling = wheelButton.pressed && !paused;
   const float clickMs = params[CLICK_MS].value;
   const bool clicking = now - leftButton.changedAt < clickMs || now - rightButton.changedAt < clickMs;
 
@@ -788,17 +883,18 @@ void loop() {
   int16_t raw[6];
   if (mpuReady && readMpu(raw)) {
     const float dt = min((nowUs - lastSampleUs) * 1e-6f, 0.05f);  // Tempo reale trascorso, in secondi.
-    processSample(raw, dt, clutched || clicking);
+    processSample(raw, dt, paused || scrolling || clicking, scrolling, !paused && !scrolling);
     for (int a = 0; a < 3; ++a) {
       accel[a] = raw[a];
       gyroSum[a] += raw[3 + a];
       if (raw[3 + a] == INT16_MAX || raw[3 + a] == INT16_MIN) flags |= 1;  // Giroscopio a fondo scala.
     }
-    if (clutched) flags |= 2;
+    if (paused) flags |= 2;
     if (clicking) flags |= 4;
+    if (scrolling) flags |= 8;
     ++samples;
   } else {
-    remainderX = remainderY = lagX = lagY = 0;
+    remainderX = remainderY = lagX = lagY = scrollX = scrollY = 0;
   }
   lastSampleUs = nowUs;
 
@@ -806,11 +902,18 @@ void loop() {
   steps = 0;
   const int8_t dx = takeWhole(remainderX);
   const int8_t dy = takeWhole(remainderY);
+  const int8_t wheel = takeWhole(scrollY);
+  const int8_t pan = takeWhole(scrollX);
+  uint8_t buttons = 0;
+  if (!paused) {
+    buttons = (leftButton.pressed ? 0x01 : 0) | (rightButton.pressed ? 0x02 : 0) | (middlePulse ? 0x04 : 0);
+  }
+  if (middlePulse) --middlePulse;  // Premuto per un report, rilasciato nel successivo.
 
   // Dati per il PC: tempo (microsecondi), accelerometro, giroscopio medio
-  // dell'intervallo, movimento inviato, stato: bit 0 saturato, 1 frizione,
-  // 2 blocco al click, 3-6 pad chiusi in questo momento.
-  flags |= padMask() << 3;
+  // dell'intervallo, movimento inviato, stato: bit 0 saturato, 1 pausa,
+  // 2 blocco al clic, 3 scorrimento, 4-7 dita chiuse in questo momento.
+  flags |= padMask() << 4;
   if (streaming && samples > 0) {
     Serial.printf("D,%lu,%d,%d,%d,%ld,%ld,%ld,%d,%d,%u\n", static_cast<unsigned long>(nowUs),
                   accel[0], accel[1], accel[2],
@@ -823,9 +926,8 @@ void loop() {
 
   if (!reportSubscribed.load()) return;
 
-  const uint8_t buttons = (leftButton.pressed ? 0x01 : 0) |
-                          (rightButton.pressed ? 0x02 : 0);
-  const uint8_t report[] = {buttons, static_cast<uint8_t>(dx), static_cast<uint8_t>(dy)};
+  const uint8_t report[] = {buttons, static_cast<uint8_t>(dx), static_cast<uint8_t>(dy),
+                            static_cast<uint8_t>(wheel), static_cast<uint8_t>(pan)};
   // Invia anche da fermo: pressione, trascinamento e rilascio non dipendono dal sensore.
   // Ripetere lo stato permette inoltre di sincronizzarsi dopo una riconnessione.
   mouseReport->setValue(report, sizeof(report));

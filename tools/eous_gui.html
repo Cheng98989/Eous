@@ -73,7 +73,7 @@
 <main>
   <div>
     <h1>Eous: cursore virtuale</h1>
-    <div id="badges"><span id="badge2">FRIZIONE</span><span id="badge4">BLOCCO AL CLICK</span><span id="badge1">SENSORE SATURO</span></div>
+    <div id="badges"><span id="badge2">PAUSA</span><span id="badge8">SCORRIMENTO</span><span id="badge4">BLOCCO AL CLIC</span><span id="badge1">SENSORE SATURO</span></div>
     <p id="status">Collegamento in corso...</p>
     <canvas id="screen"></canvas>
     <div class="legend">
@@ -95,7 +95,7 @@
       <h2>Gesti riconosciuti dal firmware</h2>
       <div class="pads" id="pads"></div>
       <div id="lastGesture"><span class="symbol">·</span><div><div class="name">Nessun gesto</div>
-        <div class="measures">Tocca i pad con il pollice o fai un movimento deciso con la mano.</div></div></div>
+        <div class="measures">Tocca il pollice con le dita o fai un movimento deciso con la mano.</div></div></div>
       <div class="gesture-columns">
         <ul id="log"></ul>
         <table id="counts"></table>
@@ -105,8 +105,9 @@
         <button id="clearGestures">Azzera</button>
       </div>
       <p class="hint">Il riconoscimento avviene sull'ESP32, in parallelo al movimento del cursore: un gesto sposta
-        anche il cursore. Per ora i gesti non eseguono nessun comando. I movimenti scartati mostrano le misure
-        che non hanno superato le soglie, utili per regolarle.</p>
+        anche il cursore. In pausa e durante lo scorrimento i gesti di movimento non vengono riconosciuti. Per ora
+        i gesti non eseguono nessun comando. I movimenti scartati mostrano le misure che non hanno superato le
+        soglie, utili per regolarle.</p>
     </section>
   </div>
 
@@ -146,8 +147,8 @@ const CONTROLS = [
   { name: "filt_hz", label: "Filtro a mano lenta (0 = spento)", unit: "Hz", min: 0, max: 10, step: 0.25 },
   { name: "filt_beta", label: "Filtro: apertura con la velocità", unit: "Hz per °/s", min: 0, max: 0.5, step: 0.01 },
   { name: "click_ms", label: "Blocco al click", unit: "ms", min: 0, max: 300, step: 10 },
-  { group: "Frizione (contatto GPIO17 - GND)" },
-  { name: "clutch", options: ["Non usata", "Premuta per muovere", "Premuta per bloccare"] },
+  { group: "Scorrimento (anulare tenuto)" },
+  { name: "scroll", label: "Scatti per grado (negativo = invertito)", unit: "", min: -1.5, max: 1.5, step: 0.05 },
   { group: "Gesti dei pad" },
   { name: "hold_ms", label: "Tenuto dopo", unit: "ms", min: 150, max: 1000, step: 10 },
   { name: "dbl_ms", label: "Pausa massima del doppio tocco", unit: "ms", min: 100, max: 600, step: 10 },
@@ -195,8 +196,8 @@ function cursorSpeed(speed) {
 const badgeUntil = {};
 
 function onSample([t, gx, gy, gz, dx, dy, flags]) {
-  PADS.forEach((pad, i) => pad.element.classList.toggle("on", Boolean(flags & (1 << (3 + i)))));
-  for (const bit of [1, 2, 4]) {
+  PADS.forEach((pad, i) => pad.element.classList.toggle("on", Boolean(flags & (1 << (4 + i)))));
+  for (const bit of [1, 2, 4, 8]) {
     if (flags & bit) badgeUntil[bit] = performance.now() + 300;  // resta visibile anche per un blocco breve
     $("badge" + bit).classList.toggle("on", badgeUntil[bit] > performance.now());
   }
@@ -409,12 +410,12 @@ document.addEventListener("keydown", event => {
 // --- gesti ---
 
 const PADS = [
-  { pin: 15, role: "sinistro" }, { pin: 16, role: "destro" },
-  { pin: 17, role: "frizione" }, { pin: 18, role: "solo gesti" },
+  { finger: "indice", role: "clic sinistro" }, { finger: "medio", role: "clic destro" },
+  { finger: "anulare", role: "rotella" }, { finger: "mignolo", role: "pausa" },
 ];
 for (const pad of PADS) {
   pad.element = document.createElement("div");
-  pad.element.innerHTML = `<b>GPIO${pad.pin}</b>${pad.role}`;
+  pad.element.innerHTML = `<b>${pad.finger}</b>${pad.role}`;
   $("pads").append(pad.element);
 }
 
@@ -428,18 +429,29 @@ const counts = new Map();
 
 function describe(g) {
   const detail = g.detail.replaceAll("_", "-");
-  const measures = `${Math.round(g.angle)}° in ${g.ms} ms · picco ${Math.round(g.peak)} °/s`;
+  const held = g.fingers === "-" ? "" : ` · dita chiuse: ${g.fingers}`;
+  const measures = `${Math.round(g.angle)}° in ${g.duration} ms · picco ${Math.round(g.peak)} °/s${held}`;
   if (g.kind in PAD_SYMBOLS) {
-    const timing = g.kind === "tenuto" || g.kind === "rilascio" ? `${g.ms} ms` : "";
-    return { symbol: PAD_SYMBOLS[g.kind], name: `${g.kind} · pad ${detail}`, measures: timing };
+    const timing = g.kind === "tenuto" || g.kind === "rilascio" ? `${g.duration} ms` : "";
+    return { symbol: PAD_SYMBOLS[g.kind], name: `${g.kind} · ${detail}`, measures: timing };
   }
   if (g.kind === "scossa") {
-    return { symbol: "≋", name: "scossa", measures: `${g.detail} tratti in ${g.ms} ms · picco ${Math.round(g.peak)} °/s` };
+    return { symbol: "≋", name: "scossa", measures: `${g.detail} tratti in ${g.duration} ms · picco ${Math.round(g.peak)} °/s${held}` };
   }
   if (g.kind === "scartato") return { symbol: "×", name: `scartato: ${detail}`, measures };
   if (g.kind === "ritorno") return { symbol: "↩", name: `ritorno ${detail} (ignorato)`, measures };
   const name = g.kind === "rotazione" ? `rotazione ${detail}` : detail;
   return { symbol: ARROWS[g.detail] || "?", name, measures };
+}
+
+function addLogLine(text, ignored) {
+  const item = document.createElement("li");
+  item.className = ignored ? "ignored" : "";
+  const time = document.createElement("time");
+  time.textContent = new Date().toLocaleTimeString("it-IT");
+  item.append(time, text);
+  $("log").prepend(item);
+  while ($("log").children.length > 50) $("log").lastChild.remove();
 }
 
 function onGesture(g) {
@@ -458,13 +470,7 @@ function onGesture(g) {
     void last.offsetWidth;  // fa ripartire l'animazione anche per due gesti uguali di fila
     last.classList.add("flash");
   }
-  const item = document.createElement("li");
-  item.className = ignored ? "ignored" : "";
-  const time = document.createElement("time");
-  time.textContent = new Date().toLocaleTimeString("it-IT");
-  item.append(time, `${text.symbol} ${text.name}${text.measures ? " · " + text.measures : ""}`);
-  $("log").prepend(item);
-  while ($("log").children.length > 50) $("log").lastChild.remove();
+  addLogLine(`${text.symbol} ${text.name}${text.measures ? " · " + text.measures : ""}`, ignored);
 }
 
 function showCounts() {
@@ -486,6 +492,10 @@ $("clearGestures").addEventListener("click", () => {
 
 const events = new EventSource("/events");
 events.addEventListener("gesture", event => onGesture(JSON.parse(event.data)));
+events.addEventListener("mode", event => {
+  const paused = JSON.parse(event.data).mode === "pausa";
+  addLogLine(paused ? "⏸ pausa: cursore, clic e gesti di movimento fermi" : "▶ guanto di nuovo attivo", false);
+});
 events.addEventListener("params", event => showParams(JSON.parse(event.data)));
 events.addEventListener("sample", event => onSample(JSON.parse(event.data)));
 events.addEventListener("status", event => showStatus(JSON.parse(event.data)));
