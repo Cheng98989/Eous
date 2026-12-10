@@ -190,7 +190,7 @@ def capture_movement(samples, still_seconds, max_seconds=60):
 
 
 def accel_gain(params, speed):
-    """Stessa curva del firmware (accelGain in main.cpp)."""
+    """Stessa curva del firmware (accelGain in pointer.cpp)."""
     lo, hi = params["acc_lo"], params["acc_hi"]
     if hi <= lo:
         return 1.0 if speed < lo else params["acc_max"]

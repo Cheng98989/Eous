@@ -80,7 +80,7 @@ framework Arduino per ESP32 e **NimBLE-Arduino 2.5.2**.
 ### Collegamenti ESP32-S3, scheda MPU6050 e terminali
 
 I collegamenti seguenti corrispondono al firmware attivo in
-[main.cpp](firmware/src/main.cpp). I numeri indicano i **GPIO**, non la posizione
+[config.h](firmware/src/config.h). I numeri indicano i **GPIO**, non la posizione
 fisica dei piedini sul connettore della scheda.
 
 #### Scheda sensore MPU6050
@@ -180,7 +180,7 @@ il giroscopio basta appoggiare il sensore e lasciarlo fermo per due secondi.
 <a id="it-regolazioni"></a>
 ### Regolazioni
 
-Le costanti si trovano all'inizio di [main.cpp](firmware/src/main.cpp).
+Le costanti si trovano in [config.h](firmware/src/config.h).
 
 | Costante | Valore attuale | Effetto |
 | --- | --- | --- |
@@ -288,7 +288,7 @@ risultare una rotazione oraria.
 | Percorso | Contenuto |
 | --- | --- |
 | [firmware/platformio.ini](firmware/platformio.ini) | Scheda, ambienti di compilazione e dipendenze |
-| [firmware/src/main.cpp](firmware/src/main.cpp) | Firmware: mouse BLE, MPU6050, contatti delle dita e gesti |
+| [firmware/src/](firmware/src) | Firmware, un modulo per responsabilità: [main.cpp](firmware/src/main.cpp) collega i moduli e fissa il ritmo; [config.h](firmware/src/config.h) collegamenti e tempi; `params` parametri regolabili; `commands` comandi dal PC; `protocol` messaggi verso il PC; `pads` contatti delle dita; `mpu6050` sensore; `gyro_bias` offset del giroscopio; `hand_frame` assi della mano; `pointer` cursore e rotella; `ble_mouse` mouse Bluetooth; `glove` pausa e clic centrale; `pad_gestures` e `motion_gestures` gesti |
 | [firmware/diagnostics/mpu_check.cpp](firmware/diagnostics/mpu_check.cpp) | Diagnostica del sensore: scansione I²C e valori grezzi (ambiente `mpu_check`) |
 | [docs/protocollo.md](docs/protocollo.md) | Protocollo tra guanto e computer |
 | [tools/eous_tune.py](tools/eous_tune.py) | Calibrazione, regolazione e gesti dal PC attraverso la seriale USB |
@@ -391,7 +391,7 @@ Arduino framework for ESP32 and **NimBLE-Arduino 2.5.2**.
 <a id="en-wiring"></a>
 ### ESP32-S3, MPU6050 board and terminal connections
 
-These connections match the active firmware in [main.cpp](firmware/src/main.cpp).
+These connections match the active firmware in [config.h](firmware/src/config.h).
 The numbers refer to **GPIO numbers**, not physical header positions on the board.
 
 #### MPU6050 sensor board
@@ -490,7 +490,7 @@ the gyroscope, put the sensor down and leave it still for two seconds.
 <a id="en-adjustments"></a>
 ### Adjustments
 
-The constants are at the beginning of [main.cpp](firmware/src/main.cpp).
+The constants are in [config.h](firmware/src/config.h).
 
 | Constant | Current value | Effect |
 | --- | --- | --- |
@@ -599,7 +599,7 @@ the palm from down to up should register as a clockwise rotation.
 | Path | Contents |
 | --- | --- |
 | [firmware/platformio.ini](firmware/platformio.ini) | Board, build environments and dependencies |
-| [firmware/src/main.cpp](firmware/src/main.cpp) | Firmware: BLE mouse, MPU6050, finger contacts and gestures |
+| [firmware/src/](firmware/src) | Firmware, one module per responsibility: [main.cpp](firmware/src/main.cpp) wires the modules and sets the timing; [config.h](firmware/src/config.h) pins and timing; `params` tunable parameters; `commands` commands from the PC; `protocol` messages to the PC; `pads` finger contacts; `mpu6050` sensor; `gyro_bias` gyroscope offset; `hand_frame` hand axes; `pointer` cursor and wheel; `ble_mouse` Bluetooth mouse; `glove` pause and middle click; `pad_gestures` and `motion_gestures` gestures |
 | [firmware/diagnostics/mpu_check.cpp](firmware/diagnostics/mpu_check.cpp) | Sensor diagnostics: I²C scan and raw values (`mpu_check` environment) |
 | [docs/protocollo.md](docs/protocollo.md) | Protocol between glove and computer (in Italian) |
 | [tools/eous_tune.py](tools/eous_tune.py) | Calibration, tuning and gestures from the PC over USB serial |

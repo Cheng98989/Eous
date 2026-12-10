@@ -1,7 +1,7 @@
 # Protocollo di Eous, versione 1
 
 Questo documento descrive come il guanto e il computer si scambiano dati e comandi.
-Il firmware ([main.cpp](../firmware/src/main.cpp)) e gli strumenti in [tools/](../tools)
+Il firmware ([protocol.cpp](../firmware/src/protocol.cpp) e [commands.cpp](../firmware/src/commands.cpp)) e gli strumenti in [tools/](../tools)
 lo implementano; una modifica al protocollo va riportata qui.
 
 ## Principi

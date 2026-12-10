@@ -180,7 +180,7 @@ center();
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
-// Stessa curva del firmware (accelGain in main.cpp).
+// Stessa curva del firmware (accelGain in pointer.cpp).
 function gain(speed) {
   const { acc_lo: lo, acc_hi: hi, acc_max: max } = params;
   if (hi <= lo) return speed < lo ? 1 : max;
