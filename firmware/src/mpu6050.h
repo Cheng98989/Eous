@@ -5,7 +5,9 @@
 // Driver minimo dell'MPU6050 sul bus I2C.
 namespace mpu6050 {
 
-constexpr float LSB_PER_DPS = 16.4f;   // Scala +-2000 gradi/s: una rotazione rapida del polso supera i 1000.
+// Scala +-2000 gradi/s, impostata in begin() nel registro 0x1B: una rotazione
+// rapida del polso arriva a 900 gradi/s. Cambiando l'una va cambiato l'altro.
+constexpr float LSB_PER_DPS = 16.4f;
 constexpr float LSB_PER_G = 16384.0f;  // Scala +-2 g dell'accelerometro.
 
 bool begin();  // Avvia il bus e configura il sensore; false se non risponde.

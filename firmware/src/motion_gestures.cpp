@@ -9,148 +9,158 @@
 
 namespace motion_gestures {
 
-constexpr float GESTURE_MOVE_DPS = 25.0f;  // Sopra questa velocita' la mano si sta muovendo.
-constexpr uint32_t QUIET_MS = 120;         // Ferma per questo tempo = movimento finito.
-constexpr uint32_t DECIDE_MS = 300;        // Dopo il primo tratto veloce si decide entro questo tempo.
-constexpr uint32_t RETURN_MS = 400;        // Un gesto opposto entro questo tempo e' la mano che torna indietro.
+constexpr float GESTURE_MOVE_DPS = 12.5f;  // Sopra questa velocita' la mano si sta muovendo.
+constexpr uint32_t RETURN_MS = 400;        // Uno scatto opposto entro questo tempo e' la mano che torna indietro.
+constexpr uint32_t AFTER_ROLL_MS = 150;    // Gli scatti subito dopo una rotazione sono un suo strascico.
+constexpr float SNAP_RATIO = 1.3f;         // Il secondo mezzo giro e' il gesto se e' almeno cosi' piu' veloce.
 
 // La velocita' angolare, nel riferimento della mano, viene divisa in tratti. Un
 // tratto inizia quando la mano supera GESTURE_MOVE_DPS e finisce quando rallenta
-// o inverte la direzione. I tratti di un movimento, fino alla pausa successiva,
-// sono il piccolo buffer su cui si decide: il primo tratto veloce dice direzione
-// e tipo, piu' tratti veloci avanti e indietro sono una scossa.
+// o inverte la direzione. Ogni tratto si valuta da solo appena finisce: tenuta in
+// aria la mano oscilla sempre di qualche decina di gradi/s, quindi non si puo'
+// aspettare che si fermi. Se nel tratto domina la rotazione della mano su se
+// stessa e' una rotazione, altrimenti uno scatto.
+//
+// Scatti: lo scatto opposto al precedente che arriva subito dopo e' la mano che
+// torna, e viene ignorato.
+//
+// Rotazioni: un mezzo giro e' quasi sempre accompagnato da quello opposto, prima
+// (la preparazione) o dopo (il ritorno). Il gesto e' il piu' veloce dei due:
+// chi fa uno scatto rapido prepara la mano con calma, chi fa il gesto con calma
+// torna indietro senza fretta. Per questo un mezzo giro resta in attesa per
+// flip_ret_ms: se nel frattempo arriva quello opposto si sceglie il piu' veloce,
+// altrimenti si invia da solo.
 struct Stroke {
-  float angle[3] = {0, 0, 0};        // Gradi: cursore X (destra), cursore Y (giu'), rotazione (oraria vista dal polso).
+  float angle[3] = {0, 0, 0};        // Gradi: cursore X (destra), cursore Y (giu'), rotazione (positiva = oraria vista dal polso).
   float peakMove = 0, peakRoll = 0;  // Velocita' massime, gradi/s.
   uint32_t startMs = 0, endMs = 0;
 };
 
-struct MotionState {
-  bool moving = false, inStroke = false, haveFirst = false, haveLast = false;
-  bool decided = false, shook = false;
-  Stroke current, first, last, strongest;  // In corso, primo veloce, ultimo veloce, il piu' veloce in assoluto.
-  uint8_t run = 0;                         // Tratti veloci consecutivi in direzioni opposte.
-  float peak = 0;                          // Velocita' massima dell'intero movimento.
-  uint32_t startMs = 0, activeMs = 0;
-};
+static bool inStroke = false;
+static Stroke current;
+static bool pendingRoll = false;  // Mezzo giro valido in attesa di quello opposto.
+static Stroke pending;
+static uint32_t lastRollEndMs = 0;
 
-static MotionState motion;
-
-// Ultimo gesto inviato, per riconoscere la mano che torna alla posizione di partenza.
+// Ultimo scatto inviato, per riconoscere la mano che torna alla posizione di partenza.
 static struct {
-  bool valid = false, roll = false;
+  bool valid = false;
   float dir[2] = {0, 0};
   uint32_t endMs = 0;
-} lastGesture;
+} lastFlick;
 
 static const char* const DIRECTIONS[8] = {"destra", "su_destra", "su", "su_sinistra",
                                           "sinistra", "giu_sinistra", "giu", "giu_destra"};
 
-static float strokePeak(const Stroke& s) { return fmaxf(s.peakMove, s.peakRoll); }
+// Il nome segue il verso come lo vede chi indossa il guanto, guardando la mano
+// dalla punta delle dita: e' l'opposto del segno di angle[2], misurato dal polso.
+// Per la mano destra, palmo da su a giu' = oraria.
+static const char* rollName(const Stroke& s) { return s.angle[2] < 0 ? "oraria" : "antioraria"; }
 
-static void classify(const Stroke& s) {
-  const float move = hypotf(s.angle[0], s.angle[1]), roll = s.angle[2];
+static void sendRoll(const char* type, const Stroke& s) {
+  protocol::sendGesture(type, rollName(s), s.endMs - s.startMs, fabsf(s.angle[2]), s.peakRoll);
+}
+
+static void flushPending() {
+  if (!pendingRoll) return;
+  pendingRoll = false;
+  sendRoll("rotazione", pending);
+}
+
+// Rotazione: conta il picco di velocita', non la durata. La durata misurata
+// comprende anche l'inizio e la fine lenti del movimento.
+static void classifyRoll(const Stroke& s) {
+  lastRollEndMs = s.endMs;
+  const float size = fabsf(s.angle[2]);
+  if (size < 0.5f * params::get(params::FLIP_DEG)) return;  // Neanche un mezzo giro.
   const uint32_t ms = s.endMs - s.startMs;
-  const bool isRoll = fabsf(roll) >= move;
-  const float size = isRoll ? fabsf(roll) : move;
-  const float peak = isRoll ? s.peakRoll : s.peakMove;
   const char* reason = nullptr;
-  if (isRoll && size < params::get(params::FLIP_DEG)) reason = "rotazione_piccola";
-  else if (isRoll && ms > params::get(params::FLIP_MS)) reason = "rotazione_lenta";
-  else if (!isRoll && size < params::get(params::G_ANGLE)) reason = "piccolo";
-  else if (!isRoll && peak < params::get(params::G_PEAK)) reason = "lento";
-  if (reason) {
-    protocol::sendGesture("scartato", reason, ms, size, peak);
+  if (size < params::get(params::FLIP_DEG)) reason = "rotazione_piccola";
+  else if (s.peakRoll < params::get(params::FLIP_PEAK)) reason = "rotazione_lenta";
+  else if (ms > params::get(params::FLIP_MS)) reason = "rotazione_lunga";
+
+  // Mezzo giro opposto a quello in attesa: e' la sua preparazione o il suo ritorno.
+  if (pendingRoll && s.angle[2] * pending.angle[2] < 0) {
+    pendingRoll = false;
+    if (!reason && s.peakRoll >= SNAP_RATIO * pending.peakRoll) {
+      sendRoll("ritorno", pending);  // Era la preparazione dello scatto.
+      sendRoll("rotazione", s);
+    } else {
+      sendRoll("rotazione", pending);
+      sendRoll("ritorno", s);
+    }
     return;
   }
+  flushPending();  // Un mezzo giro nello stesso verso: quello in attesa era un gesto a se'.
+  if (reason) {
+    protocol::sendGesture("scartato", reason, ms, size, s.peakRoll);
+    return;
+  }
+  pending = s;
+  pendingRoll = true;
+}
 
-  const char* detail;
-  if (isRoll) {
-    detail = roll > 0 ? "oraria" : "antioraria";
-  } else {
-    const float degrees = atan2f(-s.angle[1], s.angle[0]) * 180.0f / PI;  // 0 = destra, 90 = su.
-    detail = DIRECTIONS[(static_cast<int>(lroundf(degrees / 45.0f)) + 8) % 8];
+static void classifyFlick(const Stroke& s) {
+  if (s.startMs - lastRollEndMs < AFTER_ROLL_MS) return;
+  const float size = hypotf(s.angle[0], s.angle[1]);
+  const float minSize = params::get(params::G_ANGLE), minPeak = params::get(params::G_PEAK);
+  // Movimenti piccoli o lenti sono l'uso normale del cursore: si segnalano come
+  // scartati solo quando mancano poco, per aiutare a regolare le soglie.
+  if (size < 0.5f * minSize || s.peakMove < 0.6f * minPeak) return;
+  const uint32_t ms = s.endMs - s.startMs;
+  const char* reason = nullptr;
+  if (size < minSize) reason = "piccolo";
+  else if (s.peakMove < minPeak) reason = "lento";
+  if (reason) {
+    protocol::sendGesture("scartato", reason, ms, size, s.peakMove);
+    return;
   }
-  const float dir[2] = {isRoll ? roll : s.angle[0], isRoll ? 0.0f : s.angle[1]};
-  if (lastGesture.valid && lastGesture.roll == isRoll && s.startMs - lastGesture.endMs < RETURN_MS) {
-    const float along = dir[0] * lastGesture.dir[0] + dir[1] * lastGesture.dir[1];
-    if (along < -0.7f * hypotf(dir[0], dir[1]) * hypotf(lastGesture.dir[0], lastGesture.dir[1])) {
-      protocol::sendGesture("ritorno", detail, ms, size, peak);
-      lastGesture.valid = false;
-      return;
-    }
+  const float degrees = atan2f(-s.angle[1], s.angle[0]) * 180.0f / PI;  // 0 = destra, 90 = su.
+  const char* detail = DIRECTIONS[(static_cast<int>(lroundf(degrees / 45.0f)) + 8) % 8];
+  const float dir[2] = {s.angle[0], s.angle[1]};
+  if (lastFlick.valid && s.startMs - lastFlick.endMs < RETURN_MS &&
+      dir[0] * lastFlick.dir[0] + dir[1] * lastFlick.dir[1] < -0.7f * size * hypotf(lastFlick.dir[0], lastFlick.dir[1])) {
+    protocol::sendGesture("ritorno", detail, ms, size, s.peakMove);
+    lastFlick.valid = false;
+    return;
   }
-  protocol::sendGesture(isRoll ? "rotazione" : "scatto", detail, ms, size, peak);
-  lastGesture.valid = true;
-  lastGesture.roll = isRoll;
-  lastGesture.dir[0] = dir[0];
-  lastGesture.dir[1] = dir[1];
-  lastGesture.endMs = s.endMs;
+  protocol::sendGesture("scatto", detail, ms, size, s.peakMove);
+  lastFlick = {true, {dir[0], dir[1]}, s.endMs};
 }
 
 static void closeStroke(uint32_t now) {
-  Stroke& s = motion.current;
-  motion.inStroke = false;
-  s.endMs = now;
-  if (strokePeak(s) > strokePeak(motion.strongest)) motion.strongest = s;
-  if (strokePeak(s) < params::get(params::G_PEAK)) return;  // Tratto lento: non e' un gesto.
-  motion.run = motion.haveLast && dot3(motion.last.angle, s.angle) < 0 ? motion.run + 1 : 1;
-  motion.last = s;
-  motion.haveLast = true;
-  if (!motion.haveFirst) {
-    motion.first = s;
-    motion.haveFirst = true;
-  }
-  if (!motion.shook && motion.run >= params::get(params::SHAKE_N)) {
-    motion.shook = motion.decided = true;
-    char count[4];
-    snprintf(count, sizeof(count), "%u", motion.run);
-    protocol::sendGesture("scossa", count, now - motion.startMs, 0, motion.peak);
-    lastGesture.valid = false;
+  inStroke = false;
+  current.endMs = now;
+  if (fabsf(current.angle[2]) >= hypotf(current.angle[0], current.angle[1])) {
+    classifyRoll(current);
+  } else {
+    classifyFlick(current);
   }
 }
 
 void update(const hand_frame::Velocity& v, float dt, uint32_t now) {
-  const float hand[3] = {v.x, v.y, v.roll};
-  const float speed = norm3(hand);
-  if (speed > GESTURE_MOVE_DPS) {
-    if (!motion.moving) {
-      motion = MotionState();
-      motion.moving = true;
-      motion.startMs = now;
-    }
-    motion.activeMs = now;
-    motion.peak = fmaxf(motion.peak, speed);
-    Stroke& s = motion.current;
-    if (motion.inStroke && norm3(s.angle) > 2.0f && dot3(hand, s.angle) < 0) closeStroke(now);  // Inversione.
-    if (!motion.inStroke) {
-      s = Stroke();
-      s.startMs = now;
-      motion.inStroke = true;
-    }
-    for (int a = 0; a < 3; ++a) s.angle[a] += hand[a] * dt;
-    s.peakMove = fmaxf(s.peakMove, hypotf(hand[0], hand[1]));
-    s.peakRoll = fmaxf(s.peakRoll, fabsf(hand[2]));
-  } else if (motion.inStroke) {
-    closeStroke(now);
-  }
-  if (!motion.moving) return;
+  // Nessun mezzo giro opposto in tempo: quello in attesa era un gesto a se'.
+  if (pendingRoll && !inStroke && now - pending.endMs >= params::get(params::FLIP_RET_MS)) flushPending();
 
-  const bool ended = now - motion.activeMs >= QUIET_MS;
-  if (motion.haveFirst && !motion.decided && (ended || now - motion.first.endMs >= DECIDE_MS)) {
-    motion.decided = true;
-    classify(motion.first);
+  const float hand[3] = {v.x, v.y, v.roll};
+  if (norm3(hand) <= GESTURE_MOVE_DPS) {
+    if (inStroke) closeStroke(now);
+    return;
   }
-  if (!ended) return;
-  motion.moving = false;
-  // Nessun tratto abbastanza veloce, ma poco ci manca: lo si segnala per aiutare a regolare g_peak.
-  if (!motion.haveFirst && motion.peak >= 0.6f * params::get(params::G_PEAK)) {
-    const Stroke& s = motion.strongest;
-    protocol::sendGesture("scartato", "lento", s.endMs - s.startMs,
-                          fmaxf(hypotf(s.angle[0], s.angle[1]), fabsf(s.angle[2])), motion.peak);
+  if (inStroke && norm3(current.angle) > 1.0f && dot3(hand, current.angle) < 0) closeStroke(now);  // Inversione.
+  if (!inStroke) {
+    current = Stroke();
+    current.startMs = now;
+    inStroke = true;
   }
+  for (int a = 0; a < 3; ++a) current.angle[a] += hand[a] * dt;
+  current.peakMove = fmaxf(current.peakMove, hypotf(hand[0], hand[1]));
+  current.peakRoll = fmaxf(current.peakRoll, fabsf(hand[2]));
 }
 
-void reset() { motion = MotionState(); }
+void reset() {
+  flushPending();  // Il mezzo giro e' avvenuto prima della pausa: vale comunque.
+  inStroke = false;
+}
 
 }  // namespace motion_gestures

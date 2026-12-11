@@ -108,8 +108,7 @@ M,12004,pausa
 | `rilascio` | Dito | Riapertura dopo un `tenuto`; `durata` = tempo totale |
 | `combo` | Dita, per esempio `indice+medio` | Due o più dita chiuse insieme; annulla i gesti delle singole dita |
 | `scatto` | `destra`, `su_destra`, `su`, `su_sinistra`, `sinistra`, `giu_sinistra`, `giu`, `giu_destra` | Movimento rapido del polso |
-| `rotazione` | `oraria`, `antioraria` (vista dal polso) | Rotazione rapida della mano su se stessa |
-| `scossa` | Numero di tratti | Movimenti rapidi alternati avanti e indietro |
+| `rotazione` | `oraria`, `antioraria`, guardando la mano dalla punta delle dita (mano destra: palmo da su a giù = `oraria`) | Mezzo giro rapido della mano su se stessa |
 | `ritorno` | Direzione | Gesto opposto al precedente subito dopo: la mano che torna, da ignorare |
 | `scartato` | Motivo | Movimento quasi riconosciuto, utile per regolare le soglie |
 

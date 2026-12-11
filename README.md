@@ -221,14 +221,14 @@ python tools/eous_tune.py
 
 | Parametro | Valore iniziale | Effetto |
 | --- | --- | --- |
-| `sens` | `10` | Pixel per grado di rotazione |
-| `deadzone` | `1` | Velocità in gradi/s sotto cui il cursore resta fermo |
-| `acc_lo` / `acc_hi` | `50` / `400` | Velocità della mano, in gradi/s, tra cui l'accelerazione cresce |
+| `sens` | `20` | Pixel per grado di rotazione |
+| `deadzone` | `0.5` | Velocità in gradi/s sotto cui il cursore resta fermo |
+| `acc_lo` / `acc_hi` | `25` / `200` | Velocità della mano, in gradi/s, tra cui l'accelerazione cresce |
 | `acc_max` | `1` | Moltiplicatore massimo dell'accelerazione; `1` la disattiva |
 | `filt_hz` | `3` | Filtro: frequenza di taglio a mano ferma, in Hz; più bassa smorza di più, `0` lo spegne |
-| `filt_beta` | `0.1` | Filtro: di quanti Hz sale il taglio per ogni grado/s di velocità della mano |
+| `filt_beta` | `0.2` | Filtro: di quanti Hz sale il taglio per ogni grado/s di velocità della mano |
 | `click_ms` | `120` | Millisecondi di cursore fermo dopo ogni pressione o rilascio di un clic; `0` lo disattiva |
-| `scroll` | `0.3` | Scatti di rotella per grado di movimento con l'anulare chiuso; un valore negativo inverte il verso |
+| `scroll` | `0.6` | Scatti di rotella per grado di movimento con l'anulare chiuso; un valore negativo inverte il verso |
 | `autobias` | `1` | `1` corregge l'offset del giroscopio da solo a sensore fermo |
 | `x_gx` … `y_gz` | X = −gz, Y = −gx | Contributo di ogni asse del giroscopio al movimento del cursore |
 
@@ -262,25 +262,29 @@ alle dita chiuse in quel momento. L'interfaccia grafica li mostra nel riquadro
 | `tenuto` / `rilascio` | Dito | Dito chiuso oltre `hold_ms` / sua riapertura, con la durata totale |
 | `combo` | Dita, per esempio `indice+medio` | Due o più dita chiuse insieme; annulla i gesti delle singole dita |
 | `scatto` | `destra`, `su_destra`, `su`, … (8 direzioni) | Movimento rapido del polso: almeno `g_angle` gradi a `g_peak` gradi/s |
-| `rotazione` | `oraria` / `antioraria`, vista dal polso | Rotazione della mano su se stessa di almeno `flip_deg` gradi in meno di `flip_ms` |
-| `scossa` | Numero di tratti | Almeno `shake_n` movimenti rapidi alternati avanti e indietro |
-| `ritorno` | Direzione | Gesto opposto al precedente entro 400 ms: la mano che torna, ignorato |
+| `rotazione` | `oraria` / `antioraria`, guardando la mano dalla punta delle dita | Mezzo giro della mano su se stessa: almeno `flip_deg` gradi con un picco di almeno `flip_peak` gradi/s |
+| `ritorno` | Direzione | Gesto opposto al precedente subito dopo (400 ms per gli scatti, `flip_ret_ms` per le rotazioni): la mano che torna, ignorato |
 | `scartato` | Motivo | Movimento quasi riconosciuto: mostra le misure per regolare le soglie |
 
 Il riconoscimento del movimento divide la velocità della mano in tratti, che
-finiscono quando la mano rallenta o inverte la direzione. Il primo tratto veloce
-decide direzione e tipo del gesto; una serie di tratti veloci alternati è una
-scossa. Per la mano destra, girare il palmo dal basso verso l'alto dovrebbe
-risultare una rotazione oraria.
+finiscono quando la mano rallenta o inverte la direzione. Ogni tratto si valuta da
+solo appena finisce: tenuta in aria la mano non si ferma mai del tutto, quindi non
+si può aspettare una pausa. Una rotazione si riconosce dal picco di velocità e non
+dalla durata, che comprende anche l'inizio e la fine lenti del movimento. Il tratto
+opposto al gesto precedente che arriva subito dopo è la mano che torna: per questo,
+dopo aver messo la mano in posizione, conviene tenerla ferma per `flip_ret_ms`
+prima di una rotazione. Per la mano destra, girare il palmo dall'alto verso il
+basso risulta una rotazione oraria, dal basso verso l'alto antioraria.
 
 | Parametro | Valore iniziale | Effetto |
 | --- | --- | --- |
 | `hold_ms` | `400` | Millisecondi dopo cui un dito chiuso diventa «tenuto»; separa anche il tocco dal tenuto di anulare e mignolo |
 | `dbl_ms` | `250` | Pausa massima tra i due tocchi di un doppio tocco; è anche il ritardo con cui arriva un tocco semplice |
-| `g_peak` | `150` | Velocità di picco minima, in gradi/s, perché un movimento conti come gesto |
-| `g_angle` | `15` | Ampiezza minima di uno scatto, in gradi |
-| `flip_deg` / `flip_ms` | `90` / `400` | Ampiezza minima e durata massima di una rotazione rapida |
-| `shake_n` | `3` | Tratti alternati minimi di una scossa |
+| `g_peak` | `75` | Velocità di picco minima di uno scatto, in gradi/s |
+| `g_angle` | `7.5` | Ampiezza minima di uno scatto, in gradi |
+| `flip_deg` / `flip_peak` | `120` / `300` | Ampiezza minima in gradi e velocità di picco minima in gradi/s di una rotazione |
+| `flip_ms` | `1500` | Durata massima di una rotazione: solo un limite largo |
+| `flip_ret_ms` | `1000` | Una rotazione opposta che inizia entro questi millisecondi dalla fine della precedente è il ritorno, ignorato |
 
 <a id="it-struttura"></a>
 ### Struttura del progetto
@@ -532,14 +536,14 @@ python tools/eous_tune.py
 
 | Parameter | Initial value | Effect |
 | --- | --- | --- |
-| `sens` | `10` | Pixels per degree of rotation |
-| `deadzone` | `1` | Speed in degrees/s below which the pointer stays still |
-| `acc_lo` / `acc_hi` | `50` / `400` | Hand speeds, in degrees/s, between which acceleration ramps up |
+| `sens` | `20` | Pixels per degree of rotation |
+| `deadzone` | `0.5` | Speed in degrees/s below which the pointer stays still |
+| `acc_lo` / `acc_hi` | `25` / `200` | Hand speeds, in degrees/s, between which acceleration ramps up |
 | `acc_max` | `1` | Maximum acceleration multiplier; `1` turns it off |
 | `filt_hz` | `3` | Filter: cutoff frequency with the hand still, in Hz; lower damps more, `0` turns it off |
-| `filt_beta` | `0.1` | Filter: how many Hz the cutoff rises per degree/s of hand speed |
+| `filt_beta` | `0.2` | Filter: how many Hz the cutoff rises per degree/s of hand speed |
 | `click_ms` | `120` | Milliseconds the pointer stays still after each click press or release; `0` turns it off |
-| `scroll` | `0.3` | Wheel notches per degree of movement with the ring finger closed; a negative value reverses the direction |
+| `scroll` | `0.6` | Wheel notches per degree of movement with the ring finger closed; a negative value reverses the direction |
 | `autobias` | `1` | `1` corrects the gyroscope offset automatically while the sensor is still |
 | `x_gx` … `y_gz` | X = −gz, Y = −gx | Contribution of each gyroscope axis to pointer movement |
 
@@ -574,24 +578,28 @@ in the console, use the `gesti` command. Gesture and finger names are in Italian
 | `tenuto` / `rilascio` (hold / release) | Finger | Finger closed longer than `hold_ms` / its release, with the total duration |
 | `combo` | Fingers, for example `indice+medio` | Two or more fingers closed together; cancels the single-finger gestures |
 | `scatto` (flick) | `destra`, `su_destra`, `su`, … (8 directions) | Quick wrist movement: at least `g_angle` degrees at `g_peak` degrees/s |
-| `rotazione` (rotation) | `oraria` / `antioraria` (clockwise / counterclockwise, seen from the wrist) | Hand rolling on itself by at least `flip_deg` degrees in under `flip_ms` |
-| `scossa` (shake) | Number of strokes | At least `shake_n` quick alternating back-and-forth movements |
-| `ritorno` (return) | Direction | Gesture opposite to the previous one within 400 ms: the hand returning, ignored |
+| `rotazione` (rotation) | `oraria` / `antioraria` (clockwise / counterclockwise, looking at the hand from the fingertips) | Half turn of the hand on itself: at least `flip_deg` degrees with a peak of at least `flip_peak` degrees/s |
+| `ritorno` (return) | Direction | Gesture opposite to the previous one right after (400 ms for flicks, `flip_ret_ms` for rotations): the hand returning, ignored |
 | `scartato` (discarded) | Reason | Almost-recognized movement: shows the measures to help tune thresholds |
 
 Movement recognition splits the hand's speed into strokes, which end when the hand
-slows down or reverses. The first fast stroke decides the gesture's direction and
-type; a series of fast alternating strokes is a shake. For the right hand, turning
-the palm from down to up should register as a clockwise rotation.
+slows down or reverses. Each stroke is evaluated on its own as soon as it ends: held
+in the air the hand never stops completely, so waiting for a pause is not an option.
+A rotation is recognized by its peak speed, not its duration, which also includes
+the slow start and end of the movement. A stroke opposite to the previous gesture
+right after it is the hand returning: so after positioning the hand, keep it still
+for `flip_ret_ms` before a rotation. For the right hand, turning the palm from up to
+down registers as clockwise, from down to up as counterclockwise.
 
 | Parameter | Initial value | Effect |
 | --- | --- | --- |
 | `hold_ms` | `400` | Milliseconds after which a closed finger becomes a hold; also separates tap from hold for the ring and little fingers |
 | `dbl_ms` | `250` | Maximum pause between the two taps of a double tap; also the delay before a single tap is reported |
-| `g_peak` | `150` | Minimum peak speed, in degrees/s, for a movement to count as a gesture |
-| `g_angle` | `15` | Minimum flick amplitude, in degrees |
-| `flip_deg` / `flip_ms` | `90` / `400` | Minimum amplitude and maximum duration of a quick rotation |
-| `shake_n` | `3` | Minimum alternating strokes of a shake |
+| `g_peak` | `75` | Minimum flick peak speed, in degrees/s |
+| `g_angle` | `7.5` | Minimum flick amplitude, in degrees |
+| `flip_deg` / `flip_peak` | `120` / `300` | Minimum amplitude in degrees and minimum peak speed in degrees/s of a rotation |
+| `flip_ms` | `1500` | Maximum rotation duration: only a loose limit |
+| `flip_ret_ms` | `1000` | An opposite rotation starting within this many milliseconds of the previous one's end is the return, ignored |
 
 <a id="en-structure"></a>
 ### Project structure

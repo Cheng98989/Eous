@@ -24,8 +24,9 @@ bool begin() {
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
   Wire.setTimeOut(10);
-  // Sveglia il sensore; scala +-1000 gradi/s; filtro interno a 44 Hz; 1000 misure al secondo.
-  if (!writeReg(0x6B, 0x01) || !writeReg(0x1B, 0x10) ||
+  // Sveglia il sensore; scala +-2000 gradi/s (deve corrispondere a LSB_PER_DPS);
+  // filtro interno a 44 Hz; 1000 misure al secondo.
+  if (!writeReg(0x6B, 0x01) || !writeReg(0x1B, 0x18) ||
       !writeReg(0x1A, 0x03) || !writeReg(0x19, 0x00)) {
     Serial.println("[MPU] non disponibile: funzionano solo i pulsanti. Controlla i collegamenti e riavvia.");
     return false;

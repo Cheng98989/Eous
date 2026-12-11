@@ -38,11 +38,12 @@ DESCRIPTIONS = {
     "autobias": "1 = l'offset si corregge da solo quando il sensore è fermo",
     "hold_ms": "pad: chiuso più a lungo di così diventa «tenuto», ms",
     "dbl_ms": "pad: pausa massima tra i due tocchi di un doppio tocco, ms",
-    "g_peak": "gesti: velocità di picco minima di un tratto, °/s",
+    "g_peak": "scatto: velocità di picco minima, °/s",
     "g_angle": "scatto: ampiezza minima, gradi",
-    "flip_deg": "rotazione rapida: ampiezza minima, gradi",
-    "flip_ms": "rotazione rapida: durata massima, ms",
-    "shake_n": "scossa: tratti veloci minimi in direzioni alternate",
+    "flip_deg": "rotazione: ampiezza minima, gradi",
+    "flip_peak": "rotazione: velocità di picco minima, °/s",
+    "flip_ms": "rotazione: durata massima, ms (limite largo)",
+    "flip_ret_ms": "rotazione opposta entro questi ms = ritorno, ignorato",
 }
 
 # Un campione per ogni report del mouse. t: secondi dal primo campione; acc: g;
@@ -73,8 +74,6 @@ def describe(event):
     if event.kind in PAD_GESTURES:
         timing = f" ({event.duration} ms)" if event.kind in ("tenuto", "rilascio") else ""
         return f"{event.kind} {detail}{timing}"
-    if event.kind == "scossa":
-        return f"scossa: {detail} tratti in {event.duration} ms, picco {event.peak:.0f} °/s{held}"
     measures = f"{event.angle:.0f}° in {event.duration} ms, picco {event.peak:.0f} °/s{held}"
     if event.kind == "ritorno":
         return f"ritorno {detail}, ignorato: {measures}"
@@ -405,7 +404,7 @@ class Shell(cmd.Cmd):
         """Mostra i parametri attuali del dispositivo."""
         self.dev.refresh()
         for name, description in DESCRIPTIONS.items():
-            print(f"  {name:9} {self.dev.params[name]:8.3g}   {description}")
+            print(f"  {name:9} {self.dev.params[name]:8.4g}   {description}")
         for label, row in zip("XY", self.rows()):
             terms = " ".join(f"{k:+.3f}·g{a}" for k, a in zip(row, "xyz"))
             print(f"  cursore {label} = {terms}")

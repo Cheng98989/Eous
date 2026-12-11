@@ -7,7 +7,7 @@
 
 namespace glove {
 
-constexpr float MIDDLE_CLICK_DEG = 3.0f;  // Un tocco dell'anulare e' un clic centrale se la mano si e' mossa meno di cosi'.
+constexpr float MIDDLE_CLICK_DEG = 1.5f;  // Un tocco dell'anulare e' un clic centrale se la mano si e' mossa meno di cosi'.
 
 static bool pauseLatched = false;  // Pausa attivata con un tocco del mignolo.
 static uint8_t middlePulse = 0;    // Report ancora da inviare con il clic centrale premuto.

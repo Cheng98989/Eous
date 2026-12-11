@@ -137,27 +137,28 @@
 <script>
 const CONTROLS = [
   { group: "Movimento" },
-  { name: "sens", label: "Sensibilità", unit: "px/°", min: 1, max: 40, step: 0.5 },
-  { name: "deadzone", label: "Zona morta", unit: "°/s", min: 0, max: 5, step: 0.1 },
+  { name: "sens", label: "Sensibilità", unit: "px/°", min: 2, max: 80, step: 1 },
+  { name: "deadzone", label: "Zona morta", unit: "°/s", min: 0, max: 3, step: 0.05 },
   { group: "Accelerazione" },
   { name: "acc_max", label: "Massima", unit: "×", min: 1, max: 6, step: 0.1 },
-  { name: "acc_lo", label: "Da", unit: "°/s", min: 0, max: 300, step: 5 },
-  { name: "acc_hi", label: "Fino a", unit: "°/s", min: 50, max: 1000, step: 10 },
+  { name: "acc_lo", label: "Da", unit: "°/s", min: 0, max: 200, step: 5 },
+  { name: "acc_hi", label: "Fino a", unit: "°/s", min: 25, max: 600, step: 5 },
   { group: "Stabilizzazione" },
   { name: "filt_hz", label: "Filtro a mano lenta (0 = spento)", unit: "Hz", min: 0, max: 10, step: 0.25 },
-  { name: "filt_beta", label: "Filtro: apertura con la velocità", unit: "Hz per °/s", min: 0, max: 0.5, step: 0.01 },
+  { name: "filt_beta", label: "Filtro: apertura con la velocità", unit: "Hz per °/s", min: 0, max: 1, step: 0.02 },
   { name: "click_ms", label: "Blocco al click", unit: "ms", min: 0, max: 300, step: 10 },
   { group: "Scorrimento (anulare tenuto)" },
-  { name: "scroll", label: "Scatti per grado (negativo = invertito)", unit: "", min: -1.5, max: 1.5, step: 0.05 },
+  { name: "scroll", label: "Scatti per grado (negativo = invertito)", unit: "", min: -3, max: 3, step: 0.1 },
   { group: "Gesti dei pad" },
   { name: "hold_ms", label: "Tenuto dopo", unit: "ms", min: 150, max: 1000, step: 10 },
   { name: "dbl_ms", label: "Pausa massima del doppio tocco", unit: "ms", min: 100, max: 600, step: 10 },
   { group: "Gesti di movimento" },
-  { name: "g_peak", label: "Velocità minima", unit: "°/s", min: 50, max: 800, step: 10 },
-  { name: "g_angle", label: "Scatto: ampiezza minima", unit: "°", min: 5, max: 60, step: 1 },
-  { name: "flip_deg", label: "Rotazione: ampiezza minima", unit: "°", min: 30, max: 180, step: 5 },
-  { name: "flip_ms", label: "Rotazione: durata massima", unit: "ms", min: 100, max: 1000, step: 10 },
-  { name: "shake_n", label: "Scossa: tratti minimi", unit: "", min: 2, max: 8, step: 1 },
+  { name: "g_peak", label: "Scatto: velocità minima", unit: "°/s", min: 25, max: 400, step: 5 },
+  { name: "g_angle", label: "Scatto: ampiezza minima", unit: "°", min: 2, max: 30, step: 0.5 },
+  { name: "flip_deg", label: "Rotazione: ampiezza minima", unit: "°", min: 45, max: 180, step: 5 },
+  { name: "flip_peak", label: "Rotazione: velocità minima", unit: "°/s", min: 100, max: 900, step: 10 },
+  { name: "flip_ms", label: "Rotazione: durata massima", unit: "ms", min: 300, max: 3000, step: 50 },
+  { name: "flip_ret_ms", label: "Rotazione: ritorno ignorato entro", unit: "ms", min: 0, max: 3000, step: 50 },
 ];
 const TRAIL_SECONDS = 8;
 const COLORS = { sent: "#4da3ff", ideal: "#f0a13a", grid: "#2f343d", text: "#9299a6" };
@@ -434,9 +435,6 @@ function describe(g) {
   if (g.kind in PAD_SYMBOLS) {
     const timing = g.kind === "tenuto" || g.kind === "rilascio" ? `${g.duration} ms` : "";
     return { symbol: PAD_SYMBOLS[g.kind], name: `${g.kind} · ${detail}`, measures: timing };
-  }
-  if (g.kind === "scossa") {
-    return { symbol: "≋", name: "scossa", measures: `${g.detail} tratti in ${g.duration} ms · picco ${Math.round(g.peak)} °/s${held}` };
   }
   if (g.kind === "scartato") return { symbol: "×", name: `scartato: ${detail}`, measures };
   if (g.kind === "ritorno") return { symbol: "↩", name: `ritorno ${detail} (ignorato)`, measures };

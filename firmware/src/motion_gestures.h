@@ -4,8 +4,8 @@
 
 #include "hand_frame.h"
 
-// Gesti di movimento della mano, inviati al PC: scatto, rotazione, scossa,
-// ritorno e scartato. Il riconoscimento non tocca il cursore.
+// Gesti di movimento della mano, inviati al PC: scatto, rotazione, ritorno e
+// scartato. Il riconoscimento non tocca il cursore.
 namespace motion_gestures {
 
 void update(const hand_frame::Velocity& v, float dt, uint32_t now);
